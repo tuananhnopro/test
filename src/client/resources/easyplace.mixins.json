@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "package": "net.easyplace.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "InvokerBlockItem",
+    "AccessorKeyMapping",
+    "AccessorMinecraft",
+    "AccessorClientInput",
+    "MixinConnectionRotation",
+    "MixinLocalPlayerRotation",
+    "MixinKeyboardInputRotation"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -194,43 +194,51 @@ public final class SpruceFarmLogic {
         }
         p.getInventory().setSelectedSlot(axe);
 
-        BlockPos chosen = null;   // khúc gỗ gốc nhìn thấy được
-        BlockPos blocker = null;  // lá chắn trước khúc gỗ đầu tiên bị chắn
-        for (BlockPos pos : this.square(corner)) {
-            if (!mc.level.getBlockState(pos).is(Blocks.SPRUCE_LOG)) {
-                continue;
-            }
-            BlockPos b = this.findLeafBlocker(mc, pos);
-            if (b == null) {
-                chosen = pos;
-                break;
-            }
-            if (blocker == null) {
-                blocker = b;
-            }
+        
+        BlockPos chosen = null;
+Direction chosenFace = Direction.UP;
+Vec3 chosenAim = null;
+double best = Double.MAX_VALUE;
+Vec3 eye = p.getEyePosition();
+for (int h = 0; h <= CLEAR_HEIGHT; ++h) {
+    for (BlockPos base : this.square(corner)) {
+        BlockPos pos = base.above(h);
+        if (!mc.level.getBlockState(pos).is(Blocks.SPRUCE_LOG)) {
+            continue;
         }
-
-        if (chosen == null) {
-            if (blocker == null) {
-                return;
-            }
-            this.breakBlock(mc, blocker); // phá lá chắn
-            this.timer = 0;
-            return;
+        double d = eye.distanceToSqr(Vec3.atCenterOf(pos));
+        if (d > 20.25 || d >= best) {
+            continue; // ngoài tầm với, hoặc có khúc gần hơn
         }
+        BlockHitResult r = mc.level.clip(new ClipContext(
+                eye, Vec3.atCenterOf(pos),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p));
+        if (r.getType() != HitResult.Type.BLOCK || !r.getBlockPos().equals(pos)) {
+            continue; // đường nhìn không trúng đúng khúc này (lá hoặc gỗ khác chắn)
+        }
+        chosen = pos;
+        chosenFace = r.getDirection();
+        chosenAim = r.getLocation();
+        best = d;
+    }
+}
 
-        this.breakBlock(mc, chosen);
+if (chosen == null) {
+    return; // chưa có khúc nào nhìn thấy được, chờ tick sau
+}
+
+        this.breakBlock(mc, chosen, chosenFace, chosenAim);
         // gọi mỗi tick tới khi block vỡ (rìu chặt cả cây nên chỉ cần phá 1 block gốc)
         if (!mc.level.getBlockState(chosen).is(Blocks.SPRUCE_LOG)) {
             this.timer = this.chopWait;
         }
     }
 
-    private void breakBlock(Minecraft mc, BlockPos pos) {
-        this.lookAt(mc.player, Vec3.atCenterOf(pos));
-        mc.gameMode.continueDestroyBlock(pos, Direction.UP);
-        mc.player.swing(InteractionHand.MAIN_HAND);
-    }
+    private void breakBlock(Minecraft mc, BlockPos pos, Direction face, Vec3 aim) {
+    this.lookAt(mc.player, aim);
+    mc.gameMode.continueDestroyBlock(pos, face);
+    mc.player.swing(InteractionHand.MAIN_HAND);
+}
 
     /** Trả về block lá đang chắn giữa mắt và khúc gỗ, hoặc null nếu nhìn thấy được. */
     private BlockPos findLeafBlocker(Minecraft mc, BlockPos log) {

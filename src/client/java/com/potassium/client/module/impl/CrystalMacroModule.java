@@ -69,7 +69,6 @@ public class CrystalMacroModule extends Module {
 
     public CrystalMacroModule() {
         super("Crystal Macro", "Nhìn vào obsidian + giữ chuột phải: tự đặt và đập crystal liên tục", ModuleCategory.COMBAT);
-        setExclusiveGroup("player-actions");
     }
 
     @Override

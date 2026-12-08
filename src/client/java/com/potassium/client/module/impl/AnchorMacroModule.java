@@ -98,7 +98,6 @@ public class AnchorMacroModule extends Module {
 
     public AnchorMacroModule() {
         super("Anchor Macro", "Giữ chuột phải: tự đặt, nạp và nổ Respawn Anchor", ModuleCategory.COMBAT);
-        setExclusiveGroup("player-actions"); // điều khiển hotbar nên không chạy cùng Auto Spruce Farm
         withoutGuard.showIf(() -> blastGuard.get());
     }
 

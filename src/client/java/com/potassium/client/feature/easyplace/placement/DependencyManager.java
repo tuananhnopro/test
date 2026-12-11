@@ -183,7 +183,7 @@ public final class DependencyManager {
                         if (!shape.isEmpty()) {
                             AABB aabb = shape.bounds();
 
-                            for (Vec3 multiplier : aabbSideMultipliers(against)) {
+                            for (Vec3 multiplier : aabbSideMultipliers(clickedFace)) {
                                 double placeX = placeAgainstPos.getX() + aabb.minX * multiplier.x + aabb.maxX * (1.0 - multiplier.x);
                                 double placeY = placeAgainstPos.getY() + aabb.minY * multiplier.y + aabb.maxY * (1.0 - multiplier.y);
                                 double placeZ = placeAgainstPos.getZ() + aabb.minZ * multiplier.z + aabb.maxZ * (1.0 - multiplier.z);
@@ -355,9 +355,6 @@ public final class DependencyManager {
                 // (observer, piston, dispenser, repeater...), vẫn click đúng mặt đã nhắm.
                 float[] want = null;
                 if (this.smartFacing && StateRules.hasPlacementOrientation(toPlace)) {
-                    // Prefer the block-specific rule, then verify candidate rotations
-                    // against the actual BlockPlaceContext result. This covers vanilla
-                    // directional blocks that are not listed by class in StateRules.
                     for (float[] candidate : this.desiredLooks(toPlace, rot)) {
                         if (this.wouldPlace(toPlace, targetPos, result, candidate, slot, skipChestType, sneaking)) {
                             want = candidate;
@@ -380,13 +377,11 @@ public final class DependencyManager {
     }
 
     /**
-     * Candidate rotations for placement-context-driven block states.
+     * Thử các hướng nhìn có thể tạo ra block state mong muốn.
      *
-     * EasyRedstone's SmartPlacer first prefers the schematic Hopper direction,
-     * then searches the available support faces. Potassium already chooses and
-     * ray-traces a concrete support face; here we complement that approach by
-     * trying placement rotations and accepting ONLY a rotation whose simulated
-     * BlockPlaceContext produces the requested schematic state.
+     * Không mặc định rằng FACING của schematic luôn bằng hoặc ngược với
+     * hướng yaw/pitch của người chơi. Mỗi ứng viên được kiểm chứng bằng
+     * BlockPlaceContext trong wouldPlace() trước khi được sử dụng.
      */
     private List<float[]> desiredLooks(BlockState toPlace, float[] aimRot) {
         List<float[]> candidates = new ArrayList<>();
@@ -395,22 +390,18 @@ public final class DependencyManager {
         if (look != null) {
             addLook(candidates, look, aimRot);
         }
+
         Direction flat = StateRules.flatLookFor(toPlace);
         if (flat != null) {
             addLook(candidates, flat, aimRot);
         }
 
-        // Generic horizontal and vertical look directions. wouldPlace() below
-        // validates the exact resulting FACING / HORIZONTAL_FACING / AXIS /
-        // ORIENTATION / attachment properties, avoiding assumptions based only
-        // on a block's Java class.
+        // Fallback cho các block vanilla có hướng đặt nhưng chưa có rule riêng.
         for (Direction direction : Direction.values()) {
             addLook(candidates, direction, aimRot);
         }
 
-        // Standing signs and other 16-step rotation states are not limited to
-        // the four cardinal yaws. Only add these candidates when that property
-        // exists, keeping the common case inexpensive.
+        // Hỗ trợ block dùng property ROTATION_16 (ví dụ standing sign).
         if (toPlace.hasProperty(BlockStateProperties.ROTATION_16)) {
             for (int step = 0; step < 16; step++) {
                 addCandidate(candidates, new float[]{step * 22.5F, 0.0F});
@@ -420,11 +411,11 @@ public final class DependencyManager {
         return candidates;
     }
 
-    private static void addLook(List<float[]> candidates, Direction look, float[] aimRot) {
-        switch (look) {
+    private static void addLook(List<float[]> candidates, Direction direction, float[] aimRot) {
+        switch (direction) {
             case UP -> addCandidate(candidates, new float[]{aimRot[0], -90.0F});
             case DOWN -> addCandidate(candidates, new float[]{aimRot[0], 90.0F});
-            default -> addCandidate(candidates, new float[]{look.toYRot(), 0.0F});
+            default -> addCandidate(candidates, new float[]{direction.toYRot(), 0.0F});
         }
     }
 

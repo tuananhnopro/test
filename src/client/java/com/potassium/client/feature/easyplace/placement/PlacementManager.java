@@ -42,6 +42,7 @@ public final class PlacementManager {
     private final DependencyManager dependencyManager;
     private final WaterPlacer waterPlacer;
     private final RedstoneTuner redstoneTuner;
+    private final PlacementAudit audit;
     private final Map<Long, Long> blockedUntil = new HashMap<>();
     private final Map<Long, Long> lastPlaced = new HashMap<>();
     private final Map<Long, Integer> repeats = new HashMap<>();
@@ -57,6 +58,7 @@ public final class PlacementManager {
         this.dependencyManager = new DependencyManager(mc);
         this.waterPlacer = new WaterPlacer(mc);
         this.redstoneTuner = new RedstoneTuner(mc);
+        this.audit = new PlacementAudit(mc);
     }
 
     public long placedCount() {
@@ -70,6 +72,7 @@ public final class PlacementManager {
         this.inventoryManager.reset();
         this.waterPlacer.reset();
         this.redstoneTuner.reset();
+        this.audit.clear();
         this.schematicManager.clear();
         this.lastPlacementTick = -1000L;
     }
@@ -77,6 +80,8 @@ public final class PlacementManager {
     /** Gọi 1 lần mỗi client tick (đầu tick). */
     public void tick(PlacementConfig config) {
         this.tick++;
+        this.audit.setEnabled(config.debugPlacement());
+        this.audit.tick(this.tick);
         LocalPlayer player = this.mc.player;
         if (player == null || this.mc.level == null || this.mc.gameMode == null) {
             this.schematicManager.clear();
@@ -259,6 +264,7 @@ public final class PlacementManager {
             player.swing(InteractionHand.MAIN_HAND);
             this.placedCount++;
             this.markPlaced(targetPos);
+            this.audit.record(world.getBlockState(targetPos), found, tempSneak, this.tick);
             this.schematicManager.invalidate();
             this.inventoryManager.reset();
         } else {

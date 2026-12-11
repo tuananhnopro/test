@@ -179,10 +179,9 @@ public final class StateRules {
     }
 
     /**
-     * Returns true when the schematic state contains a property whose value is
-     * decided by the player's placement context (look direction / orientation).
-     * This is intentionally property-driven so newly supported vanilla blocks
-     * do not require another hard-coded block-class entry.
+     * True when placement orientation is determined by the player's placement context.
+     * The check is property-based so newly supported vanilla blocks can use Smart Facing
+     * without adding another block-class rule.
      */
     public static boolean hasPlacementOrientation(BlockState expected) {
         for (Property<?> property : expected.getProperties()) {

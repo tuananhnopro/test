@@ -17,6 +17,7 @@ public record PlacementConfig(
     boolean waterlogBlocks,
     boolean smartFacing,
     boolean tuneRepeaters,
-    boolean tuneComparators
+    boolean tuneComparators,
+    boolean debugPlacement
 ) {
 }

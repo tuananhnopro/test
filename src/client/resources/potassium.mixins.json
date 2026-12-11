@@ -10,6 +10,7 @@
     "easyplace.MixinConnectionRotation",
     "easyplace.MixinLocalPlayerRotation",
     "easyplace.MixinKeyboardInputRotation",
+    "easyplace.MixinClientPacketListenerAudit",
     "trident.MixinTridentItem"
   ],
   "injectors": {

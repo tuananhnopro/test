@@ -38,6 +38,8 @@ public class EasyPlaceModule extends Module {
             "Tune repeaters", "Tự bấm repeater cho đúng số tick (delay) theo schematic", true));
     public final BoolSetting tuneComparators = add(new BoolSetting(
             "Tune comparators", "Tự bấm comparator cho đúng chế độ compare/subtract (bật nút đỏ) theo schematic", true));
+    public final BoolSetting debugPlacement = add(new BoolSetting(
+            "Debug placement", "Ghi vào log/chat kết quả mỗi lần đặt (đúng, sai hướng, ghost) để tìm lỗi", false));
     public final BoolSetting placeWater = add(new BoolSetting(
             "Place water", "Đặt nước nguồn theo schematic bằng xô nước (cần xô nước trong hotbar)", true));
     public final BoolSetting placeLava = add(new BoolSetting(
@@ -92,7 +94,8 @@ public class EasyPlaceModule extends Module {
                 waterlogBlocks.get(),
                 smartFacing.get(),
                 tuneRepeaters.get(),
-                tuneComparators.get()));
+                tuneComparators.get(),
+                debugPlacement.get()));
     }
 
     private static void notify(String text) {

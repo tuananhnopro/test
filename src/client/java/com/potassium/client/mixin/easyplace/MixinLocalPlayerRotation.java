@@ -1,7 +1,7 @@
 package com.potassium.client.mixin.easyplace;
 
 import com.potassium.client.feature.combat.ServerRotation;
-import com.potassium.client.feature.easyplace.placement.SpoofedRotation;
+import com.potassium.client.feature.easyplace.placement.PlacementManager;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
@@ -31,21 +31,13 @@ public abstract class MixinLocalPlayerRotation {
         ServerRotation.finishTick((LocalPlayer) (Object) this);
     }
 
-    /** Easy Place: góc giả đi cùng gói di chuyển chuẩn của tick (xem SpoofedRotation). */
-    @Inject(method = "sendPosition", at = @At("HEAD"))
-    private void potassium$spoofBeforeSend(CallbackInfo ci) {
-        LocalPlayer self = (LocalPlayer) (Object) this;
-        if (Minecraft.getInstance().player == self) {
-            SpoofedRotation.begin(self);
-        }
-    }
-
     @Inject(method = "sendPosition", at = @At("RETURN"))
     private void potassium$swapOutRotation(CallbackInfo ci) {
         LocalPlayer self = (LocalPlayer) (Object) this;
-        SpoofedRotation.end(self);
         if (Minecraft.getInstance().player == self) {
             ServerRotation.afterSend(self);
+            // Chế độ Sync: chạy lệnh đặt đã hoãn ngay sau gói di chuyển của tick này.
+            PlacementManager.afterMovementPacket();
         }
     }
 }

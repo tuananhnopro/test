@@ -1,16 +1,13 @@
 package com.potassium.client.feature.easyplace.placement;
 
 import fi.dy.masa.litematica.world.WorldSchematic;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import com.potassium.client.feature.easyplace.inventory.InventoryManager;
 import com.potassium.client.feature.easyplace.inventory.InventoryPickResult;
 import com.potassium.client.feature.easyplace.schematic.SchematicManager;
 import com.potassium.client.feature.easyplace.util.BlockStateUtil;
 import com.potassium.client.feature.easyplace.util.PlacementUtil;
-import com.potassium.client.feature.easyplace.util.StateRules;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
@@ -45,6 +42,14 @@ public final class PlacementManager {
     private final DependencyManager dependencyManager;
     private final WaterPlacer waterPlacer;
     private final RedstoneTuner redstoneTuner;
+    private final PlacementAudit audit;
+    private static PlacementManager active;
+    private Pending pending;
+
+    /** Lệnh đặt hoãn tới ngay sau gói di chuyển của tick (chế độ Sync). */
+    private record Pending(
+        PlacementTarget found, BlockPos targetPos, BlockState expected, BlockHitResult hit, float yaw, float pitch, boolean tempSneak, long tick) {
+    }
     private final Map<Long, Long> blockedUntil = new HashMap<>();
     private final Map<Long, Long> lastPlaced = new HashMap<>();
     private final Map<Long, Integer> repeats = new HashMap<>();
@@ -52,15 +57,6 @@ public final class PlacementManager {
     private long lastPlacementTick = -1000L;
     private long placedCount;
     private boolean spoofSent;
-    private Pending pending;
-
-    /** Một lệnh đặt đã chọn xong, chờ gói xoay đi trước rồi mới click. */
-    private record Plan(PlacementTarget found, BlockHitResult hit, float yaw, float pitch, boolean tempSneak, Step step) {
-    }
-
-    /** Các lệnh đặt cùng một góc xoay + cùng trạng thái ngồi, đặt chung trong 1 tick. */
-    private record Pending(List<Plan> plans, float yaw, float pitch, boolean sneak) {
-    }
 
     public PlacementManager(Minecraft mc) {
         this.mc = mc;
@@ -69,6 +65,8 @@ public final class PlacementManager {
         this.dependencyManager = new DependencyManager(mc);
         this.waterPlacer = new WaterPlacer(mc);
         this.redstoneTuner = new RedstoneTuner(mc);
+        this.audit = new PlacementAudit(mc);
+        active = this;
     }
 
     public long placedCount() {
@@ -82,15 +80,23 @@ public final class PlacementManager {
         this.inventoryManager.reset();
         this.waterPlacer.reset();
         this.redstoneTuner.reset();
+        this.audit.clear();
+        this.pending = null;
         this.schematicManager.clear();
         this.lastPlacementTick = -1000L;
-        this.pending = null;
-        SpoofedRotation.clear();
     }
 
     /** Gọi 1 lần mỗi client tick (đầu tick). */
     public void tick(PlacementConfig config) {
         this.tick++;
+        this.pending = null;
+        RotationGate.setMode(config.rotationMode());
+        this.audit.setLogging(config.debugPlacement());
+        this.audit.tick(this.tick);
+        // Ô bị server từ chối (ghost): nghỉ lâu hơn để không dội lệnh đặt liên tục lên server.
+        for (BlockPos failed : this.audit.drainFailures()) {
+            this.block(failed, 40L);
+        }
         LocalPlayer player = this.mc.player;
         if (player == null || this.mc.level == null || this.mc.gameMode == null) {
             this.schematicManager.clear();
@@ -103,14 +109,7 @@ public final class PlacementManager {
             this.repeats.keySet().retainAll(this.lastPlaced.keySet());
         }
 
-        if (config.serverSafe()) {
-            this.tickSafe(config, player);
-            return;
-        }
-
-        this.pending = null;
-        SpoofedRotation.clear();
-        if (this.tick - this.lastPlacementTick <= config.tickDelay()) {
+        if (this.tick - this.lastPlacementTick <= config.tickDelay() + Math.min(20, this.audit.streak() * 2)) {
             return;
         }
 
@@ -126,7 +125,8 @@ public final class PlacementManager {
         float ownYaw = player.getYRot();
         float ownPitch = player.getXRot();
         this.spoofSent = false;
-        int budget = Math.max(1, config.placesPerTick());
+        // Chỉ đặt tiếp khi các lệnh trước đã được server trả lời (mặc định lần lượt từng lệnh, như Anubis gốc).
+        int budget = Math.min(Math.max(1, config.placesPerTick()), Math.max(0, config.maxInFlight() - this.audit.inFlight()));
         for (int i = 0; i < budget; i++) {
             Step step = this.placeOne(config, world, player);
             if (step == Step.NONE) {
@@ -154,15 +154,15 @@ public final class PlacementManager {
             this.lastPlacementTick = this.tick;
         }
 
-        if (this.spoofSent) {
+        if (this.spoofSent && RotationGate.manualActive(player)) {
             // trả góc nhìn thật lên server để server không bị "kẹt" ở góc giả
             this.sendRotation(player, ownYaw, ownPitch);
         }
     }
 
-    /** Chọn mục tiêu + tính góc/tia nhìn; chưa gửi gì lên server. step = NONE/SKIPPED nghĩa là không có lệnh đặt. */
-    private Plan prepare(PlacementConfig config, WorldSchematic world, LocalPlayer player) {
+    private Step placeOne(PlacementConfig config, WorldSchematic world, LocalPlayer player) {
         this.dependencyManager.setSmartFacing(config.smartFacing());
+        this.dependencyManager.setMaxReach(config.maxReach());
         PlacementTarget found = this.dependencyManager
             .searchForPlaceables(
                 world,
@@ -175,7 +175,7 @@ public final class PlacementManager {
                 this.blockedUntil::containsKey
             );
         if (found == null) {
-            return new Plan(null, null, 0, 0, false, Step.NONE);
+            return Step.NONE;
         }
 
         BlockPos targetPos = found.targetPos();
@@ -183,17 +183,17 @@ public final class PlacementManager {
         Item required = BlockStateUtil.requiredItem(expected);
         if (required == null) {
             this.block(targetPos, 40L);
-            return new Plan(null, null, 0, 0, false, Step.SKIPPED);
+            return Step.SKIPPED;
         }
 
         InventoryPickResult pick = this.inventoryManager.prepare(config.inventoryPickSource(), required, this.tick, false);
         if (pick.status() == InventoryPickResult.Status.WAITING) {
-            return new Plan(null, null, 0, 0, false, Step.NONE);
+            return Step.NONE;
         }
 
         if (pick.status() == InventoryPickResult.Status.MISSING) {
             this.block(targetPos, 20L);
-            return new Plan(null, null, 0, 0, false, Step.SKIPPED);
+            return Step.SKIPPED;
         }
 
         boolean needsSneak = Clicks.usesClick(this.mc.level, found.neighborPos(), false) || found.sneak();
@@ -202,12 +202,16 @@ public final class PlacementManager {
 
         if (player.getBoundingBox().intersects(new AABB(targetPos))) {
             this.block(targetPos, 2L);
-            return new Plan(null, null, 0, 0, false, Step.SKIPPED);
+            return Step.SKIPPED;
+        }
+
+        if (player.getInventory().getSelectedSlot() != found.hotbarSlot()) {
+            player.getInventory().setSelectedSlot(found.hotbarSlot());
         }
 
         float yaw = found.yaw();
         float pitch = found.pitch();
-        double reach = player.blockInteractionRange();
+        double reach = Math.min(player.blockInteractionRange(), config.maxReach());
         BlockHitResult hit;
         if (found.lookOverride() && found.hitCursor() != null) {
             // Xoay giả để block ra đúng hướng; tia nhìn thật vẫn phải nhắm trúng điểm đặt.
@@ -216,7 +220,7 @@ public final class PlacementManager {
             hit = PlacementUtil.rayTraceTowards(player, aimRot[0], aimRot[1], reach);
             if (!this.hitsTarget(hit, found)) {
                 this.block(targetPos, 5L);
-                return new Plan(null, null, 0, 0, false, Step.SKIPPED);
+                return Step.SKIPPED;
             }
         } else {
             hit = PlacementUtil.rayTraceTowards(player, yaw, pitch, reach);
@@ -226,7 +230,7 @@ public final class PlacementManager {
             Vec3 eye = PlacementUtil.getEyePos(player);
             if (!PlacementUtil.isFaceVisibleToEye(found.neighborPos(), found.clickedFace(), eye)) {
                 this.block(targetPos, 5L);
-                return new Plan(null, null, 0, 0, false, Step.SKIPPED);
+                return Step.SKIPPED;
             }
 
             Vec3 cursor = found.hitCursor() != null
@@ -238,29 +242,55 @@ public final class PlacementManager {
             hit = PlacementUtil.rayTraceTowards(player, yaw, pitch, reach);
             if (!this.hitsTarget(hit, found)) {
                 this.block(targetPos, 5L);
-                return new Plan(null, null, 0, 0, false, Step.SKIPPED);
+                return Step.SKIPPED;
             }
         }
 
-        return new Plan(found, hit, yaw, pitch, tempSneak, Step.PLACED);
+        if (RotationGate.isSync(player)) {
+            // Sync: yêu cầu hướng nhìn cho gói di chuyển của tick này, rồi đặt ngay sau gói đó (cùng tick).
+            RotationGate.request(yaw, pitch);
+            this.pending = new Pending(found, targetPos, expected, hit, yaw, pitch, tempSneak, this.tick);
+            return Step.NONE;
+        }
+
+        // Silent: hướng nhìn đi cùng gói di chuyển thường; chưa tới lượt thì đợi tick sau rồi đặt.
+        if (!RotationGate.ready(player, yaw, pitch)) {
+            return Step.NONE;
+        }
+
+        return this.execute(player, found, targetPos, expected, hit, yaw, pitch, tempSneak);
     }
 
-    private Step placeOne(PlacementConfig config, WorldSchematic world, LocalPlayer player) {
-        Plan plan = this.prepare(config, world, player);
-        if (plan.found() == null) {
-            return plan.step();
+    /** Gọi từ mixin ngay sau khi LocalPlayer gửi gói di chuyển của tick (chế độ Sync). */
+    public static void afterMovementPacket() {
+        PlacementManager manager = active;
+        if (manager != null) {
+            manager.runPending();
+        }
+    }
+
+    private void runPending() {
+        Pending pending = this.pending;
+        this.pending = null;
+        LocalPlayer player = this.mc.player;
+        if (pending == null || player == null || this.mc.level == null || this.mc.gameMode == null || pending.tick() != this.tick) {
+            return;
         }
 
-        PlacementTarget found = plan.found();
-        BlockPos targetPos = found.targetPos();
-        BlockHitResult hit = plan.hit();
-        float yaw = plan.yaw();
-        float pitch = plan.pitch();
-        boolean tempSneak = plan.tempSneak();
-        if (player.getInventory().getSelectedSlot() != found.hotbarSlot()) {
-            player.getInventory().setSelectedSlot(found.hotbarSlot());
+        // Chỉ đặt khi server đã biết hướng nhìn này (xoay lớn cần vài tick, mỗi tick xoay tối đa 25 độ).
+        if (!RotationGate.sentMatches(pending.yaw(), pending.pitch())) {
+            return;
         }
 
+        Step step = this.execute(
+            player, pending.found(), pending.targetPos(), pending.expected(), pending.hit(), pending.yaw(), pending.pitch(), pending.tempSneak());
+        if (step == Step.PLACED) {
+            this.lastPlacementTick = this.tick;
+        }
+    }
+
+    private Step execute(
+        LocalPlayer player, PlacementTarget found, BlockPos targetPos, BlockState expected, BlockHitResult hit, float yaw, float pitch, boolean tempSneak) {
         // Xoay âm thầm: đổi góc tạm thời, gửi packet góc cho server, đặt block, rồi trả lại góc cũ.
         // Camera của bạn không bao giờ bị kéo vì mọi thứ xảy ra trong cùng một tick, trước khi vẽ khung hình.
         float ownYaw = player.getYRot();
@@ -279,7 +309,7 @@ public final class PlacementManager {
 
             player.setYRot(yaw);
             player.setXRot(pitch);
-            this.sendRotation(player, yaw, pitch);
+            RotationGate.sendManual(player, yaw, pitch);
             this.spoofSent = true;
             result = this.mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         } finally {
@@ -296,6 +326,7 @@ public final class PlacementManager {
             player.swing(InteractionHand.MAIN_HAND);
             this.placedCount++;
             this.markPlaced(targetPos);
+            this.audit.record(expected, found, tempSneak, this.tick);
             this.schematicManager.invalidate();
             this.inventoryManager.reset();
         } else {
@@ -303,142 +334,6 @@ public final class PlacementManager {
         }
 
         return Step.PLACED;
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Chế độ server-safe
-    // Tick N (cuối tick): chọn mục tiêu, đặt góc giả -> tick N+1 game tự gửi góc đó trong gói di chuyển chuẩn
-    // -> cuối tick N+1: click đặt block (server đã có đúng góc) rồi chọn mục tiêu tiếp theo.
-    // ---------------------------------------------------------------------------------------
-
-    private void tickSafe(PlacementConfig config, LocalPlayer player) {
-        if (this.pending != null) {
-            this.executePending(player);
-        }
-
-        if (!this.schematicManager.hasActiveSchematic()) {
-            return;
-        }
-
-        WorldSchematic world = this.schematicManager.getSchematicWorld();
-        if (world == null) {
-            return;
-        }
-
-        if (this.tick - this.lastPlacementTick <= config.tickDelay()) {
-            return;
-        }
-
-        List<Plan> plans = new ArrayList<>();
-        int budget = Math.max(1, config.placesPerTick());
-        for (int i = 0; i < budget; i++) {
-            Plan plan = this.prepare(config, world, player);
-            if (plan.found() == null) {
-                if (plan.step() == Step.SKIPPED) {
-                    continue;
-                }
-                break;
-            }
-
-            if (!plans.isEmpty()) {
-                Plan first = plans.get(0);
-                // Khác góc xoay hoặc khác trạng thái ngồi thì để tick sau (mỗi tick server chỉ có 1 góc).
-                if (Float.compare(first.yaw(), plan.yaw()) != 0
-                    || Float.compare(first.pitch(), plan.pitch()) != 0
-                    || first.tempSneak() != plan.tempSneak()) {
-                    break;
-                }
-            }
-
-            plans.add(plan);
-            // Tạm giữ ô này để vòng tìm kế tiếp không chọn lại (block chưa thật sự đặt xuống).
-            this.block(plan.found().targetPos(), 3L);
-        }
-
-        if (plans.isEmpty()) {
-            return;
-        }
-
-        Plan first = plans.get(0);
-        this.pending = new Pending(plans, first.yaw(), first.pitch(), first.tempSneak());
-        SpoofedRotation.set(first.yaw(), first.pitch());
-    }
-
-    private void executePending(LocalPlayer player) {
-        Pending batch = this.pending;
-        this.pending = null;
-        SpoofedRotation.clear();
-        if (batch == null || this.mc.level == null || this.mc.gameMode == null) {
-            return;
-        }
-
-        WorldSchematic world = this.schematicManager.getSchematicWorld();
-        double reach = player.blockInteractionRange();
-        Vec3 eye = PlacementUtil.getEyePos(player);
-        float ownYaw = player.getYRot();
-        float ownPitch = player.getXRot();
-        Input realKeys = player.input.keyPresses;
-        boolean wasShift = player.isShiftKeyDown();
-        boolean sneakApplied = false;
-
-        try {
-            for (Plan plan : batch.plans()) {
-                PlacementTarget found = plan.found();
-                BlockPos targetPos = found.targetPos();
-                BlockState expected = world != null ? world.getBlockState(targetPos) : null;
-                BlockState current = this.mc.level.getBlockState(targetPos);
-                // Kiểm tra lại: sau 1 tick thế giới có thể đã đổi.
-                boolean free = current.isAir() || current.canBeReplaced() || expected != null && StateRules.slabHalf(current, expected);
-                if (expected == null || expected.isAir() || !free
-                    || this.mc.level.getBlockState(found.neighborPos()).isAir()
-                    || player.getBoundingBox().intersects(new AABB(targetPos))
-                    || eye.distanceTo(plan.hit().getLocation()) > reach + 0.5
-                    || !this.dependencyManager.verify(expected, targetPos, plan.hit(), plan.yaw(), plan.pitch(), found.hotbarSlot(), plan.tempSneak() || player.isShiftKeyDown())) {
-                    this.block(targetPos, 5L);
-                    continue;
-                }
-
-                if (plan.tempSneak() && !sneakApplied) {
-                    Input sneakKeys = new Input(realKeys.forward(), realKeys.backward(), realKeys.left(),
-                        realKeys.right(), realKeys.jump(), true, realKeys.sprint());
-                    player.input.keyPresses = sneakKeys;
-                    player.setShiftKeyDown(true);
-                    player.connection.send(new ServerboundPlayerInputPacket(sneakKeys));
-                    sneakApplied = true;
-                }
-
-                if (player.getInventory().getSelectedSlot() != found.hotbarSlot()) {
-                    player.getInventory().setSelectedSlot(found.hotbarSlot());
-                }
-
-                // Client dự đoán bằng đúng góc đã gửi; server đã nhận góc này từ gói di chuyển tick trước.
-                player.setYRot(plan.yaw());
-                player.setXRot(plan.pitch());
-                InteractionResult result = this.mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, plan.hit());
-                player.setYRot(ownYaw);
-                player.setXRot(ownPitch);
-
-                if (result.consumesAction()) {
-                    player.swing(InteractionHand.MAIN_HAND);
-                    this.placedCount++;
-                    this.lastPlacementTick = this.tick;
-                    this.markPlaced(targetPos);
-                    this.schematicManager.invalidate();
-                    this.inventoryManager.reset();
-                } else {
-                    this.block(targetPos, 5L);
-                }
-            }
-        } finally {
-            player.setYRot(ownYaw);
-            player.setXRot(ownPitch);
-            if (sneakApplied) {
-                player.input.keyPresses = realKeys;
-                player.setShiftKeyDown(wasShift);
-                player.connection.send(new ServerboundPlayerInputPacket(realKeys));
-            }
-        }
-        // Góc thật quay lại server ở gói di chuyển của tick kế tiếp (yRotLast đang là góc giả nên game tự gửi).
     }
 
     private boolean hitsTarget(BlockHitResult hit, PlacementTarget found) {

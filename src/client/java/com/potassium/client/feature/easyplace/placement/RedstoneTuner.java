@@ -112,6 +112,11 @@ public final class RedstoneTuner {
             return false;
         }
 
+        float[] look = PlacementUtil.calcRotation(eye, bestHit.getLocation());
+        if (!RotationGate.ready(player, look[0], look[1])) {
+            return false;
+        }
+
         this.click(player, bestHit);
         this.restUntil.put(best.asLong(), tick + BASE_REST_TICKS + this.pingTicks(player));
         return true;
@@ -145,7 +150,7 @@ public final class RedstoneTuner {
         try {
             player.setYRot(rot[0]);
             player.setXRot(rot[1]);
-            this.sendRotation(player, rot[0], rot[1]);
+            RotationGate.sendManual(player, rot[0], rot[1]);
             result = this.mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         } finally {
             player.setYRot(ownYaw);

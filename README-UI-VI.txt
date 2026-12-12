@@ -15,7 +15,9 @@ CẤU TRÚC THƯ MỤC (src/client/java/com/potassium/client/)
     combat/                        Helper cho macro chiến đấu (xoay, damage, guard...)
     farm/                          SpruceFarmLogic, ZoneRenderer
     easyplace/                     Easy Place (tách từ Anubis)
-      placement/                     Đặt block, nước/dung nham (WaterPlacer), chỉnh repeater/comparator (RedstoneTuner)
+      placement/                     Đặt block, nước/dung nham (WaterPlacer), chỉnh repeater/comparator (RedstoneTuner),
+                                     gỡ lỗi đặt block (PlacementAudit, bật bằng setting "Debug placement")
+                                     hướng nhìn: RotationGate (setting "Rotation mode": Sync = đặt ngay sau gói di chuyển cùng tick, Silent = tick sau, Camera = như Anubis gốc, Manual = cũ)
       schematic/                     Đọc schematic Litematica
       inventory/                     Chọn/đổi item
       hopper/                        Xử lý hướng hopper

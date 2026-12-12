@@ -50,6 +50,7 @@ public final class DependencyManager {
     private double feetY = Double.NaN;
     private boolean builderEyes;
     private boolean smartFacing = true;
+    private double maxReach = 4.5;
     private static final double BUILDER_SPARE = 0.3;
     private static final double REACH_SPARE = 0.6499999999999999;
     private static final double STEADY_SHIFT = 0.02;
@@ -57,6 +58,10 @@ public final class DependencyManager {
 
     public DependencyManager(Minecraft mc) {
         this.mc = mc;
+    }
+
+    public void setMaxReach(double maxReach) {
+        this.maxReach = maxReach;
     }
 
     public void setSmartFacing(boolean smartFacing) {
@@ -339,7 +344,7 @@ public final class DependencyManager {
     ) {
         Vec3 eye = this.builderEye(eyePos, sneaking);
         float[] rot = PlacementUtil.calcRotation(eye, cursor);
-        double reach = this.mc.player.blockInteractionRange() - this.reachSpare;
+        double reach = Math.min(this.mc.player.blockInteractionRange(), this.maxReach) - this.reachSpare;
         BlockHitResult result = PlacementUtil.rayTraceFrom(this.mc.player, eye, rot[0], rot[1], reach);
         if (result == null || result.getType() != Type.BLOCK) {
             return null;

@@ -10,8 +10,8 @@
     "easyplace.MixinConnectionRotation",
     "easyplace.MixinLocalPlayerRotation",
     "easyplace.MixinKeyboardInputRotation",
-    "trident.MixinTridentItem",
-    "crystal.MixinCrystalSpawn"
+    "easyplace.MixinClientPacketListenerAudit",
+    "trident.MixinTridentItem"
   ],
   "injectors": {
     "defaultRequire": 1

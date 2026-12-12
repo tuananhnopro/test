@@ -192,6 +192,10 @@ public final class WaterPlacer {
                 continue;
             }
 
+            if (!RotationGate.ready(player, aim.yaw(), aim.pitch())) {
+                return false;
+            }
+
             this.use(player, slot, aim, candidate.pos(), tick);
             return true;
         }
@@ -275,7 +279,7 @@ public final class WaterPlacer {
         try {
             player.setYRot(aim.yaw());
             player.setXRot(aim.pitch());
-            this.sendRotation(player, aim.yaw(), aim.pitch());
+            RotationGate.sendManual(player, aim.yaw(), aim.pitch());
             result = this.mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
         } finally {
             player.setYRot(ownYaw);

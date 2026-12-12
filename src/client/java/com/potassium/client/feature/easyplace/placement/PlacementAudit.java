@@ -68,7 +68,9 @@ public final class PlacementAudit {
 
     private final Minecraft mc;
     private final Map<Long, Entry> pending = new LinkedHashMap<>();
-    private boolean enabled;
+    private boolean logging;
+    private int streak;
+    private final List<BlockPos> failed = new ArrayList<>();
     private int good;
     private int bad;
 
@@ -77,12 +79,37 @@ public final class PlacementAudit {
         instance = this;
     }
 
-    public void setEnabled(boolean enabled) {
-        if (this.enabled && !enabled) {
-            this.pending.clear();
+    /** Chỉ bật/tắt việc ghi log và chat; việc theo dõi (để biết server từ chối) luôn chạy. */
+    public void setLogging(boolean logging) {
+        this.logging = logging;
+    }
+
+    /** Số lệnh đặt đang chờ server xác nhận (chưa có ack, chưa có cập nhật block). */
+    public int inFlight() {
+        int count = 0;
+        for (Entry entry : this.pending.values()) {
+            if (!entry.ack && entry.serverState == null) {
+                count++;
+            }
         }
 
-        this.enabled = enabled;
+        return count;
+    }
+
+    /** Số lần đặt hỏng liên tiếp gần nhất (về 0 khi có một lần đúng). */
+    public int streak() {
+        return this.streak;
+    }
+
+    /** Các ô vừa bị server từ chối kể từ lần gọi trước. */
+    public List<BlockPos> drainFailures() {
+        if (this.failed.isEmpty()) {
+            return List.of();
+        }
+
+        List<BlockPos> copy = new ArrayList<>(this.failed);
+        this.failed.clear();
+        return copy;
     }
 
     public void clear() {
@@ -90,7 +117,7 @@ public final class PlacementAudit {
     }
 
     public void record(BlockState expected, PlacementTarget found, boolean tempSneak, long tick) {
-        if (!this.enabled || this.mc.player == null) {
+        if (this.mc.player == null) {
             return;
         }
 
@@ -101,7 +128,7 @@ public final class PlacementAudit {
     }
 
     public void tick(long tick) {
-        if (!this.enabled || this.pending.isEmpty() || this.mc.level == null) {
+        if (this.pending.isEmpty() || this.mc.level == null) {
             return;
         }
 
@@ -118,7 +145,7 @@ public final class PlacementAudit {
     /** Mixin gọi khi server gửi cập nhật 1 block (chạy trên luồng game). */
     public static void onBlockUpdate(BlockPos pos, BlockState state) {
         PlacementAudit audit = instance;
-        if (audit != null && audit.enabled && audit.mc.isSameThread()) {
+        if (audit != null && audit.mc.isSameThread()) {
             Entry entry = audit.pending.get(pos.asLong());
             if (entry != null) {
                 entry.serverState = state;
@@ -129,7 +156,7 @@ public final class PlacementAudit {
     /** Mixin gọi khi server xác nhận 1 lệnh tương tác (chạy trên luồng game). */
     public static void onAck() {
         PlacementAudit audit = instance;
-        if (audit != null && audit.enabled && audit.mc.isSameThread()) {
+        if (audit != null && audit.mc.isSameThread()) {
             for (Entry entry : audit.pending.values()) {
                 entry.ack = true;
             }
@@ -169,8 +196,15 @@ public final class PlacementAudit {
         boolean fine = verdict.equals("OK") || verdict.equals("UNVERIFIED");
         if (fine) {
             this.good++;
+            this.streak = 0;
         } else {
             this.bad++;
+            this.streak++;
+            this.failed.add(entry.pos);
+        }
+
+        if (!this.logging) {
+            return;
         }
 
         String line = String.format(

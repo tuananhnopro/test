@@ -18,6 +18,9 @@ public record PlacementConfig(
     boolean smartFacing,
     boolean tuneRepeaters,
     boolean tuneComparators,
-    boolean serverSafe
+    boolean debugPlacement,
+    RotationMode rotationMode,
+    int maxInFlight,
+    double maxReach
 ) {
 }

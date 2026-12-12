@@ -3,8 +3,6 @@ package com.potassium.client.feature.easyplace.placement;
 import fi.dy.masa.litematica.data.DataManager;
 import fi.dy.masa.litematica.world.WorldSchematic;
 import fi.dy.masa.malilib.util.LayerRange;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.function.LongPredicate;
 import com.potassium.client.feature.easyplace.hopper.HopperPlacementHandler;
 import com.potassium.client.mixin.easyplace.InvokerBlockItem;
@@ -183,7 +181,7 @@ public final class DependencyManager {
                         if (!shape.isEmpty()) {
                             AABB aabb = shape.bounds();
 
-                            for (Vec3 multiplier : aabbSideMultipliers(clickedFace)) {
+                            for (Vec3 multiplier : aabbSideMultipliers(against)) {
                                 double placeX = placeAgainstPos.getX() + aabb.minX * multiplier.x + aabb.maxX * (1.0 - multiplier.x);
                                 double placeY = placeAgainstPos.getY() + aabb.minY * multiplier.y + aabb.maxY * (1.0 - multiplier.y);
                                 double placeZ = placeAgainstPos.getZ() + aabb.minZ * multiplier.z + aabb.maxZ * (1.0 - multiplier.z);
@@ -353,16 +351,8 @@ public final class DependencyManager {
             if (!this.wouldPlace(toPlace, targetPos, result, rot, slot, skipChestType, sneaking)) {
                 // Hướng nhìn tự nhiên không ra đúng hướng block: xoay giả theo hướng schematic cần
                 // (observer, piston, dispenser, repeater...), vẫn click đúng mặt đã nhắm.
-                float[] want = null;
-                if (this.smartFacing && StateRules.hasPlacementOrientation(toPlace)) {
-                    for (float[] candidate : this.desiredLooks(toPlace, rot)) {
-                        if (this.wouldPlace(toPlace, targetPos, result, candidate, slot, skipChestType, sneaking)) {
-                            want = candidate;
-                            break;
-                        }
-                    }
-                }
-                if (want == null) {
+                float[] want = this.smartFacing ? this.desiredLook(toPlace, rot) : null;
+                if (want == null || !this.wouldPlace(toPlace, targetPos, result, want, slot, skipChestType, sneaking)) {
                     return null;
                 }
 
@@ -376,57 +366,19 @@ public final class DependencyManager {
         }
     }
 
-    /**
-     * Thử các hướng nhìn có thể tạo ra block state mong muốn.
-     *
-     * Không mặc định rằng FACING của schematic luôn bằng hoặc ngược với
-     * hướng yaw/pitch của người chơi. Mỗi ứng viên được kiểm chứng bằng
-     * BlockPlaceContext trong wouldPlace() trước khi được sử dụng.
-     */
-    private List<float[]> desiredLooks(BlockState toPlace, float[] aimRot) {
-        List<float[]> candidates = new ArrayList<>();
-
+    /** Góc nhìn (yaw, pitch) làm block cần đặt ra đúng hướng; null nếu block không phụ thuộc hướng nhìn. */
+    private float[] desiredLook(BlockState toPlace, float[] aimRot) {
         Direction look = StateRules.lookFor(toPlace);
         if (look != null) {
-            addLook(candidates, look, aimRot);
+            return switch (look) {
+                case UP -> new float[]{aimRot[0], -90.0F};
+                case DOWN -> new float[]{aimRot[0], 90.0F};
+                default -> new float[]{look.toYRot(), 0.0F};
+            };
         }
 
         Direction flat = StateRules.flatLookFor(toPlace);
-        if (flat != null) {
-            addLook(candidates, flat, aimRot);
-        }
-
-        // Fallback cho các block vanilla có hướng đặt nhưng chưa có rule riêng.
-        for (Direction direction : Direction.values()) {
-            addLook(candidates, direction, aimRot);
-        }
-
-        // Hỗ trợ block dùng property ROTATION_16 (ví dụ standing sign).
-        if (toPlace.hasProperty(BlockStateProperties.ROTATION_16)) {
-            for (int step = 0; step < 16; step++) {
-                addCandidate(candidates, new float[]{step * 22.5F, 0.0F});
-            }
-        }
-
-        return candidates;
-    }
-
-    private static void addLook(List<float[]> candidates, Direction direction, float[] aimRot) {
-        switch (direction) {
-            case UP -> addCandidate(candidates, new float[]{aimRot[0], -90.0F});
-            case DOWN -> addCandidate(candidates, new float[]{aimRot[0], 90.0F});
-            default -> addCandidate(candidates, new float[]{direction.toYRot(), 0.0F});
-        }
-    }
-
-    private static void addCandidate(List<float[]> candidates, float[] candidate) {
-        for (float[] existing : candidates) {
-            if (Math.abs(Mth.wrapDegrees(existing[0] - candidate[0])) < 0.001F
-                && Math.abs(existing[1] - candidate[1]) < 0.001F) {
-                return;
-            }
-        }
-        candidates.add(candidate);
+        return flat == null ? null : new float[]{flat.toYRot(), 0.0F};
     }
 
     private boolean steady(BlockState toPlace, BlockPos targetPos, BlockHitResult result, float[] rot, int slot, boolean skipChestType, boolean sneaking) {

@@ -34,12 +34,12 @@ public class EasyPlaceModule extends Module {
 
     public final BoolSetting smartFacing = add(new BoolSetting(
             "Smart facing", "Xoay giả khi đặt observer, piston, dispenser, repeater... để ra đúng hướng schematic dù đứng ở đâu", true));
+    public final BoolSetting serverSafe = add(new BoolSetting(
+            "Server-safe rotation", "Gửi góc xoay qua gói di chuyển chuẩn rồi mới đặt (chống ghost block / sai hướng trên server). Tắt = kiểu cũ, nhanh hơn nhưng dễ lỗi trên SMP", true));
     public final BoolSetting tuneRepeaters = add(new BoolSetting(
             "Tune repeaters", "Tự bấm repeater cho đúng số tick (delay) theo schematic", true));
     public final BoolSetting tuneComparators = add(new BoolSetting(
             "Tune comparators", "Tự bấm comparator cho đúng chế độ compare/subtract (bật nút đỏ) theo schematic", true));
-    public final BoolSetting debugPlacement = add(new BoolSetting(
-            "Debug placement", "Ghi vào log/chat kết quả mỗi lần đặt (đúng, sai hướng, ghost) để tìm lỗi", false));
     public final BoolSetting placeWater = add(new BoolSetting(
             "Place water", "Đặt nước nguồn theo schematic bằng xô nước (cần xô nước trong hotbar)", true));
     public final BoolSetting placeLava = add(new BoolSetting(
@@ -95,7 +95,7 @@ public class EasyPlaceModule extends Module {
                 smartFacing.get(),
                 tuneRepeaters.get(),
                 tuneComparators.get(),
-                debugPlacement.get()));
+                serverSafe.get()));
     }
 
     private static void notify(String text) {

@@ -28,13 +28,13 @@ public abstract class MixinKeyboardInputRotation {
             if (corrected != keys) {
                 input.keyPresses = corrected;
                 ((AccessorClientInput) input).potassium$setMoveVector(new Vec2(
-                        potassium$impulse(corrected.left(), corrected.right()),
-                        potassium$impulse(corrected.forward(), corrected.backward())).normalized());
+                        impulse(corrected.left(), corrected.right()),
+                        impulse(corrected.forward(), corrected.backward())).normalized());
             }
         }
     }
 
-    private static float potassium$impulse(boolean positive, boolean negative) {
+    private static float impulse(boolean positive, boolean negative) {
         return positive == negative ? 0.0F : (positive ? 1.0F : -1.0F);
     }
 }

@@ -19,6 +19,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.ClickType;
@@ -41,6 +42,8 @@ import java.util.Map;
 public class CrystalMacroModule extends Module {
     public final BoolSetting silentRotation = add(new BoolSetting(
             "Silent rotation", "Bật: xoay cam ngầm (server nhận hướng nhìn vào block, camera bạn không đổi). Tắt: click theo hình học, không xoay", true));
+    public final BoolSetting instantBreak = add(new BoolSetting(
+            "Instant break", "Đập crystal ngay khi nhận gói spawn từ server rồi đặt tiếp luôn, không đợi tick sau (nhanh hơn rõ khi ping cao)", true));
     public final BoolSetting throughBlocks = add(new BoolSetting(
             "Break through blocks", "Đập crystal dù có block chắn giữa (vd. đứng dưới obsidian). Dễ bị anti-cheat kiểm tra tầm nhìn phát hiện", true));
     public final NumberSetting breakDelay = add(new NumberSetting(
@@ -56,6 +59,7 @@ public class CrystalMacroModule extends Module {
     public final BoolSetting switchBack = add(new BoolSetting(
             "Switch back", "Quay lại ô hotbar ban đầu khi nhả chuột", true));
 
+    private static CrystalMacroModule instance;
     private boolean engaged;
     private BlockPos base;
     private int tick;
@@ -69,6 +73,45 @@ public class CrystalMacroModule extends Module {
 
     public CrystalMacroModule() {
         super("Crystal Macro", "Nhìn vào obsidian + giữ chuột phải: tự đặt và đập crystal liên tục", ModuleCategory.COMBAT);
+        instance = this;
+    }
+
+    /** Gọi từ mixin khi client vừa thêm một entity do server báo (xem MixinCrystalSpawn). */
+    public static void onEntityAdded(Entity entity) {
+        CrystalMacroModule macro = instance;
+        if (macro != null && macro.isEnabled() && entity instanceof EndCrystal crystal) {
+            macro.breakOnSpawn(crystal);
+        }
+    }
+
+    private void breakOnSpawn(EndCrystal crystal) {
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        if (!instantBreak.get() || !engaged || !silentRotation.get() || base == null
+                || player == null || level == null || mc.gameMode == null || mc.screen != null) {
+            return;
+        }
+
+        BlockPos above = base.above();
+        if (!crystal.blockPosition().equals(above) || ghosts.containsKey(crystal.getId())) return;
+        if (tick - lastBreak <= breakDelay.getInt()) return;
+        if (player.getOffhandItem().is(Items.GLOWSTONE) || player.isUsingItem()) return;
+        if (!player.getMainHandItem().is(Items.END_CRYSTAL)) return;
+
+        // Dùng đúng hướng nhìn server đã nhận (đang nhìn vào mặt trên block) -> không cần chờ gói xoay mới.
+        Rotation sent = ServerRotation.sent();
+        if (sent == null) return;
+        Vec3 direction = Vec3.directionFromRotation(sent.pitch(), sent.yaw());
+        Vec3 eye = player.getEyePosition();
+        if (!canBreak(player, crystal, eye, direction)) return;
+
+        mc.gameMode.attack(player, crystal);
+        player.swing(InteractionHand.MAIN_HAND);
+        CombatInput.noteAction(player);
+        lastBreak = tick;
+        ghosts.put(crystal.getId(), tick + Math.max(3, rttTicks(mc, player) + 2));
+        tryPlace(mc, player, level, direction);
     }
 
     @Override
@@ -176,22 +219,35 @@ public class CrystalMacroModule extends Module {
 
         // 4) Đặt crystal mới (chỉ khi không còn crystal "sống" trên block).
         if (crystal != null && !ghosts.containsKey(crystal.getId())) return;
-        if (!canHost(level, above)) return;
-        if (tick - lastPlace < Math.max(1, rttTicks(mc, player) - 1) + placeDelay.getInt()) return;
+        tryPlace(mc, player, level, direction);
+    }
+
+    /** Đặt crystal lên block đang nhắm. Trả về true nếu đã click. */
+    private boolean tryPlace(Minecraft mc, LocalPlayer player, ClientLevel level, Vec3 direction) {
+        BlockPos above = base.above();
+        if (!canHost(level, above)) return false;
+        if (!player.getMainHandItem().is(Items.END_CRYSTAL)) return false;
+        // Vừa đập xong một crystal tức là crystal trước đã được server xác nhận -> không cần đợi thêm theo ping.
+        int wait = lastBreak >= lastPlace ? 0 : Math.max(1, rttTicks(mc, player) - 1);
+        if (tick - lastPlace < wait + placeDelay.getInt()) return false;
 
         BlockHitResult hit;
         if (direction != null) {
             Rotation sent = ServerRotation.sent();
+            if (sent == null) return false;
             hit = AnchorGuard.trace(level, player, new AnchorGuard.Look(sent.yaw(), sent.pitch()));
-            if (hit == null || !hit.getBlockPos().equals(base)) return;
+            if (hit == null || !hit.getBlockPos().equals(base)) return false;
         } else {
+            Vec3 eye = player.getEyePosition();
+            Vec3 top = new Vec3(base.getX() + 0.5, base.getY() + 1.0, base.getZ() + 0.5);
             double reach = player.blockInteractionRange();
-            if (eye.distanceToSqr(top) > reach * reach) return;
+            if (eye.distanceToSqr(top) > reach * reach) return false;
             hit = new BlockHitResult(top, Direction.UP, base, false);
         }
 
         AnchorGuard.click(mc, player, hit);
         lastPlace = tick;
+        return true;
     }
 
     /** Có thể đập crystal này không: trong tầm, trúng hướng nhìn (nếu xoay ngầm) và tầm nhìn (nếu không cho xuyên block). */

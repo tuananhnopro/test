@@ -18,6 +18,6 @@ public record PlacementConfig(
     boolean smartFacing,
     boolean tuneRepeaters,
     boolean tuneComparators,
-    boolean debugPlacement
+    boolean serverSafe
 ) {
 }

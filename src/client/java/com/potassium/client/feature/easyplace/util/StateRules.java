@@ -60,17 +60,6 @@ public final class StateRules {
         BlockStateProperties.BELL_ATTACHMENT,
         BlockStateProperties.HANGING
     );
-    private static final Set<Property<?>> LOOK_DEPENDENT = Set.of(
-        BlockStateProperties.FACING,
-        BlockStateProperties.HORIZONTAL_FACING,
-        BlockStateProperties.FACING_HOPPER,
-        BlockStateProperties.VERTICAL_DIRECTION,
-        BlockStateProperties.AXIS,
-        BlockStateProperties.HORIZONTAL_AXIS,
-        BlockStateProperties.ROTATION_16,
-        BlockStateProperties.ATTACH_FACE,
-        BlockStateProperties.ORIENTATION
-    );
     private static final Set<Property<?>> CLICKED = Set.of(
         BlockStateProperties.DELAY, BlockStateProperties.MODE_COMPARATOR, BlockStateProperties.NOTE, BlockStateProperties.OPEN, BlockStateProperties.INVERTED
     );
@@ -176,20 +165,6 @@ public final class StateRules {
         return block != Blocks.IRON_DOOR && block != Blocks.IRON_TRAPDOOR
             ? block instanceof DoorBlock || block instanceof TrapDoorBlock || block instanceof FenceGateBlock
             : false;
-    }
-
-    /**
-     * True when placement orientation is determined by the player's placement context.
-     * The check is property-based so newly supported vanilla blocks can use Smart Facing
-     * without adding another block-class rule.
-     */
-    public static boolean hasPlacementOrientation(BlockState expected) {
-        for (Property<?> property : expected.getProperties()) {
-            if (LOOK_DEPENDENT.contains(property)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     public static Direction lookFor(BlockState expected) {

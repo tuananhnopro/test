@@ -20,10 +20,8 @@ import net.minecraft.network.chat.Component;
  * Thông báo duy nhất: dòng trên màn hình khi bật/tắt.
  */
 public class EasyPlaceModule extends Module {
-    public final NumberSetting speed = add(new NumberSetting(
-            "Speed", "Số block đặt mỗi tick (cao quá dễ bị anticheat bắt)", 6, 1, 64, 1));
-    public final NumberSetting delay = add(new NumberSetting(
-            "Delay", "Nghỉ giữa các lượt đặt (tick)", 0, 0, 20, 1));
+    public final NumberSetting blocksPerSecond = add(new NumberSetting(
+            "Blocks/second", "Số block đặt mỗi giây (20 = không nghỉ, tối đa 1 block mỗi tick ở Sync; khối cần đảo facing vẫn mất 2 tick)", 20, 2, 20, 1));
     public final EnumSetting<InventoryPickSourceMode> source = add(new EnumSetting<>(
             "Source", "Lấy block từ đâu (click trái = tiếp, click phải = lùi)", InventoryPickSourceMode.HOTBAR_ONLY));
     public final BoolSetting hopperFacing = add(new BoolSetting(
@@ -42,7 +40,7 @@ public class EasyPlaceModule extends Module {
     public final BoolSetting debugPlacement = add(new BoolSetting(
             "Debug placement", "Ghi vào log/chat kết quả mỗi lần đặt (đúng, sai hướng, ghost) để tìm lỗi", false));
     public final EnumSetting<RotationMode> rotationMode = add(new EnumSetting<>(
-            "Rotation mode", "Sync = camera đứng yên, hướng đi cùng gói di chuyển rồi đặt ngay sau gói đó (như Meteor); Silent = như Sync nhưng đặt ở tick sau; Camera = xoay camera thật như Anubis gốc; Manual = cách cũ", RotationMode.SYNC));
+            "Rotation mode", "Sync = camera đứng yên, tick 1 ngắm đúng điểm click, tick 2 đặt (khối xoay hướng thì đảo góc facing đúng lúc đặt rồi quay về ngắm); Silent = như Sync nhưng đặt ở tick sau", RotationMode.SYNC));
     public final NumberSetting maxInFlight = add(new NumberSetting(
             "Max in flight", "Số lệnh đặt được chờ server xác nhận cùng lúc (1 = lần lượt như Anubis gốc, ít bị từ chối nhất)", 1, 1, 8, 1));
     public final NumberSetting reach = add(new NumberSetting(
@@ -95,8 +93,8 @@ public class EasyPlaceModule extends Module {
                 fovFilter.get(),
                 fovDegrees.get(),
                 source.get(),
-                delay.getInt(),
-                speed.getInt(),
+                Math.max(1, Math.round(20.0F / blocksPerSecond.getInt())) - 1,
+                1,
                 placeWater.get(),
                 placeLava.get(),
                 waterlogBlocks.get(),

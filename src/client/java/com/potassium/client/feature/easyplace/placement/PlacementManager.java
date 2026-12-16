@@ -3,18 +3,22 @@ package com.potassium.client.feature.easyplace.placement;
 import fi.dy.masa.litematica.world.WorldSchematic;
 import java.util.HashMap;
 import java.util.Map;
+import com.potassium.client.feature.combat.Rotation;
+import com.potassium.client.feature.combat.ServerRotation;
 import com.potassium.client.feature.easyplace.inventory.InventoryManager;
 import com.potassium.client.feature.easyplace.inventory.InventoryPickResult;
 import com.potassium.client.feature.easyplace.schematic.SchematicManager;
 import com.potassium.client.feature.easyplace.util.BlockStateUtil;
 import com.potassium.client.feature.easyplace.util.PlacementUtil;
+import com.potassium.client.feature.easyplace.util.StateRules;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Input;
@@ -44,11 +48,33 @@ public final class PlacementManager {
     private final RedstoneTuner redstoneTuner;
     private final PlacementAudit audit;
     private static PlacementManager active;
-    private Pending pending;
+    /** Lệnh đặt đang xử lý (chế độ Sync): ngắm -> (đã khớp) -> đặt ở tick kế tiếp. */
+    private Pending current;
+    private double maxReach = 4.5;
+    /** Lệnh đã ngắm xong, sẽ click ở đầu gói di chuyển của tick này (Pipeline). */
+    private Pending firing;
+    private long lastAimTick = -1000L;
+    private PlacementConfig lastConfig;
+    /** Giữ đầu ở điểm vừa đặt thêm một lúc; hết việc mới trả về camera thật. */
+    private float holdYaw;
+    private float holdPitch;
+    private long holdUntil = -1L;
+    private static final long AIM_TIMEOUT_TICKS = 16L;
+    private static final long HOLD_TICKS = 20L;
 
-    /** Lệnh đặt hoãn tới ngay sau gói di chuyển của tick (chế độ Sync). */
     private record Pending(
-        PlacementTarget found, BlockPos targetPos, BlockState expected, BlockHitResult hit, float yaw, float pitch, boolean tempSneak, long tick) {
+        PlacementTarget found, BlockPos targetPos, BlockState expected, BlockHitResult hit, float yaw, float pitch,
+        float aimYaw, float aimPitch, boolean tempSneak, boolean exec, long tick, long startTick, float heldYaw, float heldPitch) {
+        /** Khối cần góc facing giả (khác góc ngắm vào điểm click). */
+        boolean override() {
+            return Math.abs(Mth.wrapDegrees(this.yaw - this.aimYaw)) > 0.01F || Math.abs(this.pitch - this.aimPitch) > 0.01F;
+        }
+
+        /** Đã ngắm khớp ở tick này: tick kế tiếp đặt. heldYaw/heldPitch = góc server đang giữ. */
+        Pending aligned(long atTick, float heldYaw, float heldPitch) {
+            return new Pending(this.found, this.targetPos, this.expected, this.hit, this.yaw, this.pitch,
+                this.aimYaw, this.aimPitch, this.tempSneak, true, atTick, this.startTick, heldYaw, heldPitch);
+        }
     }
     private final Map<Long, Long> blockedUntil = new HashMap<>();
     private final Map<Long, Long> lastPlaced = new HashMap<>();
@@ -56,7 +82,6 @@ public final class PlacementManager {
     private long tick;
     private long lastPlacementTick = -1000L;
     private long placedCount;
-    private boolean spoofSent;
 
     public PlacementManager(Minecraft mc) {
         this.mc = mc;
@@ -81,7 +106,9 @@ public final class PlacementManager {
         this.waterPlacer.reset();
         this.redstoneTuner.reset();
         this.audit.clear();
-        this.pending = null;
+        this.current = null;
+        this.holdUntil = -1L;
+        RotationGate.clearSnap();
         this.schematicManager.clear();
         this.lastPlacementTick = -1000L;
     }
@@ -89,7 +116,11 @@ public final class PlacementManager {
     /** Gọi 1 lần mỗi client tick (đầu tick). */
     public void tick(PlacementConfig config) {
         this.tick++;
-        this.pending = null;
+        RotationGate.clearSnap();
+        this.maxReach = config.maxReach();
+        this.firing = null;
+        FreezeTick.set(false);
+        this.lastConfig = config;
         RotationGate.setMode(config.rotationMode());
         this.audit.setLogging(config.debugPlacement());
         this.audit.tick(this.tick);
@@ -109,7 +140,60 @@ public final class PlacementManager {
             this.repeats.keySet().retainAll(this.lastPlaced.keySet());
         }
 
-        if (this.tick - this.lastPlacementTick <= config.tickDelay() + Math.min(20, this.audit.streak() * 2)) {
+        boolean sync = RotationGate.isSync(player);
+        if (!sync) {
+            this.current = null;
+            this.holdUntil = -1L;
+        }
+
+        if (sync && this.current != null) {
+            Pending c = this.current;
+            if (c.exec() && !c.override() && c.tick() + 1 == this.tick) {
+                // Pipeline: click khối này ở đầu gói di chuyển của tick này (góc server đã đúng từ tick trước),
+                // đồng thời chọn khối kế tiếp để gói đó mang luôn góc ngắm của nó.
+                this.firing = c;
+                this.current = null;
+                this.block(c.targetPos(), 3L);
+                this.holdYaw = c.heldYaw();
+                this.holdPitch = c.heldPitch();
+                this.holdUntil = this.tick + HOLD_TICKS;
+                // Khối kế tiếp được chọn SAU khi click (xem beforeMovementPacket): lúc đó client đã dự đoán khối vừa đặt,
+                // nên khối tựa vào nó được chọn ngay mà không chờ server.
+                FreezeTick.set(true);
+                RotationGate.requestFlick(c.heldYaw(), c.heldPitch());
+                return;
+            } else if (this.advanceCurrent(player)) {
+                FreezeTick.set(this.current != null && this.current.exec());
+                return;
+            }
+        }
+
+        this.planStep(config, player);
+        FreezeTick.set(sync && (this.firing != null || this.current != null && this.current.exec()));
+        // Không có chỗ nào cần đặt ngay: vẫn giữ đầu ở điểm vừa đặt một lúc; hết hạn thì không yêu cầu nữa
+        // và ServerRotation tự trả đầu về camera thật.
+        if (sync && this.current == null && this.tick <= this.holdUntil) {
+            RotationGate.requestFlick(this.holdYaw, this.holdPitch);
+        }
+    }
+
+    private void planStep(PlacementConfig config, LocalPlayer player) {
+        this.planStep(config, player, false);
+    }
+
+    private void planStep(PlacementConfig config, LocalPlayer player, boolean blocksOnly) {
+        if (!RotationGate.canRotate(player)) {
+            return;
+        }
+
+        long wait = config.tickDelay() + Math.min(20, this.audit.streak() * 2);
+        // Sync cần 2 tick (ngắm rồi đặt) nên bắt đầu ngắm sớm 1 tick để khối đặt đúng nhịp.
+        long since = this.tick - this.lastPlacementTick;
+        if (RotationGate.isSync(player)) {
+            if (this.tick - this.lastAimTick < wait + 1L) {
+                return;
+            }
+        } else if (since <= wait) {
             return;
         }
 
@@ -122,11 +206,10 @@ public final class PlacementManager {
             return;
         }
 
-        float ownYaw = player.getYRot();
-        float ownPitch = player.getXRot();
-        this.spoofSent = false;
         // Chỉ đặt tiếp khi các lệnh trước đã được server trả lời (mặc định lần lượt từng lệnh, như Anubis gốc).
-        int budget = Math.min(Math.max(1, config.placesPerTick()), Math.max(0, config.maxInFlight() - this.audit.inFlight()));
+        // Pipeline: không chờ server ack từng lệnh (ping 350ms = ~7 tick chờ mỗi block); chỉ chặn khi quá nhiều lệnh treo.
+        int inFlightCap = RotationGate.isSync(player) ? Math.max(config.maxInFlight(), 24) : config.maxInFlight();
+        int budget = Math.min(Math.max(1, config.placesPerTick()), Math.max(0, inFlightCap - this.audit.inFlight()));
         for (int i = 0; i < budget; i++) {
             Step step = this.placeOne(config, world, player);
             if (step == Step.NONE) {
@@ -138,25 +221,22 @@ public final class PlacementManager {
             }
         }
 
+        if (blocksOnly) {
+            return;
+        }
+
         // Nước/dung nham theo schematic (xô): đặt nguồn và làm ngập lá/rễ cây, tối đa 1 lần mỗi tick.
         if ((config.placeWater() || config.placeLava() || config.waterlogBlocks())
             && this.waterPlacer.tryPlace(
                 world, player, this.inventoryManager, config.inventoryPickSource(), this.tick,
                 config.placeWater(), config.placeLava(), config.waterlogBlocks())) {
-            this.spoofSent = true;
             this.lastPlacementTick = this.tick;
         }
 
         // Chỉnh tick repeater / chế độ comparator theo schematic (click chuột phải), tối đa 1 lần mỗi tick.
         if ((config.tuneRepeaters() || config.tuneComparators())
             && this.redstoneTuner.tryTune(world, player, this.tick, config.tuneRepeaters(), config.tuneComparators())) {
-            this.spoofSent = true;
             this.lastPlacementTick = this.tick;
-        }
-
-        if (this.spoofSent && RotationGate.manualActive(player)) {
-            // trả góc nhìn thật lên server để server không bị "kẹt" ở góc giả
-            this.sendRotation(player, ownYaw, ownPitch);
         }
     }
 
@@ -211,14 +291,26 @@ public final class PlacementManager {
 
         float yaw = found.yaw();
         float pitch = found.pitch();
+        float aimYaw = yaw;
+        float aimPitch = pitch;
         double reach = Math.min(player.blockInteractionRange(), config.maxReach());
         BlockHitResult hit;
         if (found.lookOverride() && found.hitCursor() != null) {
-            // Xoay giả để block ra đúng hướng; tia nhìn thật vẫn phải nhắm trúng điểm đặt.
+            // Xoay giả để block ra đúng hướng; tia nhìn thật vẫn phải nhắm trúng điểm đặt (thử tâm rồi các điểm lệch trên mặt).
             Vec3 eyeNow = PlacementUtil.getEyePos(player);
-            float[] aimRot = PlacementUtil.calcRotation(eyeNow, found.hitCursor());
-            hit = PlacementUtil.rayTraceTowards(player, aimRot[0], aimRot[1], reach);
-            if (!this.hitsTarget(hit, found)) {
+            hit = null;
+            for (Vec3 cursor : this.probes(found, found.hitCursor())) {
+                float[] aimRot = PlacementUtil.calcRotation(eyeNow, cursor);
+                BlockHitResult candidate = PlacementUtil.rayTraceTowards(player, aimRot[0], aimRot[1], reach);
+                if (this.hitsTarget(candidate, found)) {
+                    aimYaw = aimRot[0];
+                    aimPitch = aimRot[1];
+                    hit = candidate;
+                    break;
+                }
+            }
+
+            if (hit == null) {
                 this.block(targetPos, 5L);
                 return Step.SKIPPED;
             }
@@ -233,23 +325,35 @@ public final class PlacementManager {
                 return Step.SKIPPED;
             }
 
-            Vec3 cursor = found.hitCursor() != null
+            Vec3 baseCursor = found.hitCursor() != null
                 ? found.hitCursor()
                 : PlacementUtil.faceCenterCursor(found.neighborPos(), found.clickedFace());
-            float[] rot = PlacementUtil.calcRotation(eye, cursor);
-            yaw = rot[0];
-            pitch = rot[1];
-            hit = PlacementUtil.rayTraceTowards(player, yaw, pitch, reach);
-            if (!this.hitsTarget(hit, found)) {
+            hit = null;
+            for (Vec3 cursor : this.probes(found, baseCursor)) {
+                float[] rot = PlacementUtil.calcRotation(eye, cursor);
+                BlockHitResult candidate = PlacementUtil.rayTraceTowards(player, rot[0], rot[1], reach);
+                if (this.hitsTarget(candidate, found)) {
+                    yaw = rot[0];
+                    pitch = rot[1];
+                    aimYaw = yaw;
+                    aimPitch = pitch;
+                    hit = candidate;
+                    break;
+                }
+            }
+
+            if (hit == null) {
                 this.block(targetPos, 5L);
                 return Step.SKIPPED;
             }
         }
 
         if (RotationGate.isSync(player)) {
-            // Sync: yêu cầu hướng nhìn cho gói di chuyển của tick này, rồi đặt ngay sau gói đó (cùng tick).
-            RotationGate.request(yaw, pitch);
-            this.pending = new Pending(found, targetPos, expected, hit, yaw, pitch, tempSneak, this.tick);
+            // Sync 2 giai đoạn: tick này chỉ NGẮM (gói di chuyển mang góc nhìn đúng điểm click), tick sau mới đặt.
+            RotationGate.requestFlick(aimYaw, aimPitch);
+            this.lastAimTick = this.tick;
+            this.current = new Pending(found, targetPos, expected, hit, yaw, pitch, aimYaw, aimPitch, tempSneak, false,
+                this.tick, this.tick, aimYaw, aimPitch);
             return Step.NONE;
         }
 
@@ -269,24 +373,157 @@ public final class PlacementManager {
         }
     }
 
+    /**
+     * Đầu mỗi tick khi đang có lệnh đặt dở. Trả về true nếu lệnh vẫn còn (không chọn mục tiêu mới).
+     * Đang ngắm: tiếp tục yêu cầu góc ngắm. Đã khớp: tick này là tick đặt.
+     */
+    private boolean advanceCurrent(LocalPlayer player) {
+        Pending c = this.current;
+        BlockState now = this.mc.level.getBlockState(c.targetPos());
+        boolean free = now.isAir() || now.canBeReplaced() || StateRules.slabHalf(now, c.expected());
+        if (!free || this.tick - c.startTick() > AIM_TIMEOUT_TICKS || c.exec() && c.tick() + 1 != this.tick) {
+            if (free) {
+                this.block(c.targetPos(), 3L);
+            }
+
+            this.current = null;
+            return false;
+        }
+
+        // Luôn giữ đầu ở điểm ngắm (kể cả tick đặt), ServerRotation lo cho chuyển động khớp góc gửi.
+        RotationGate.requestFlick(c.aimYaw(), c.aimPitch());
+        if (c.exec() && c.override()) {
+            RotationGate.snap(c.yaw(), c.pitch());
+        }
+
+        return true;
+    }
+
     private void runPending() {
-        Pending pending = this.pending;
-        this.pending = null;
+        Pending c = this.current;
         LocalPlayer player = this.mc.player;
-        if (pending == null || player == null || this.mc.level == null || this.mc.gameMode == null || pending.tick() != this.tick) {
+        if (c == null || player == null || this.mc.level == null || this.mc.gameMode == null) {
             return;
         }
 
-        // Chỉ đặt khi server đã biết hướng nhìn này (xoay lớn cần vài tick, mỗi tick xoay tối đa 25 độ).
-        if (!RotationGate.sentMatches(pending.yaw(), pending.pitch())) {
+        RotationGate.clearSnap();
+        if (!c.exec()) {
+            // Đang ngắm: khi server đã giữ đúng góc ngắm (và nhân vật đứng yên) thì tick sau đặt.
+            if (RotationGate.sentMatches(c.aimYaw(), c.aimPitch())) {
+                Rotation held = ServerRotation.sent();
+                this.current = c.aligned(this.tick, held.yaw(), held.pitch());
+            }
+
             return;
         }
 
-        Step step = this.execute(
-            player, pending.found(), pending.targetPos(), pending.expected(), pending.hit(), pending.yaw(), pending.pitch(), pending.tempSneak());
+        if (c.tick() + 1 != this.tick) {
+            return;
+        }
+
+        this.current = null;
+        this.fire(c, player);
+    }
+
+    /** Pipeline: gọi ngay trước gói di chuyển của tick (mixin sendPosition HEAD). */
+    public static void beforeMovementPacket() {
+        PlacementManager manager = active;
+        if (manager != null && manager.firing != null) {
+            Pending c = manager.firing;
+            manager.firing = null;
+            LocalPlayer player = manager.mc.player;
+            if (player != null && manager.mc.level != null && manager.mc.gameMode != null) {
+                manager.fire(c, player);
+                manager.planAfterFire(player);
+            }
+        }
+    }
+
+    /**
+     * Pipeline: ngay sau khi click khối hiện tại, chọn khối kế tiếp (client đã dự đoán khối vừa đặt nên nó là điểm tựa hợp lệ)
+     * và đặt đúng góc ngắm của nó vào gói di chuyển sắp gửi.
+     */
+    private void planAfterFire(LocalPlayer player) {
+        PlacementConfig config = this.lastConfig;
+        if (config == null || this.current != null || !RotationGate.isSync(player)) {
+            return;
+        }
+
+        // Việc chọn khối dùng góc camera thật (bộ lọc FOV, thứ tự ưu tiên), không phải góc đang đổi tạm của tick.
+        float[] camera = ServerRotation.camera(player);
+        float yaw = player.getYRot();
+        float pitch = player.getXRot();
+        player.setYRot(camera[0]);
+        player.setXRot(camera[1]);
+        try {
+            this.planStep(config, player, true);
+        } finally {
+            player.setYRot(yaw);
+            player.setXRot(pitch);
+        }
+
+        Pending next = this.current;
+        if (next != null && !next.exec()) {
+            RotationGate.snap(next.aimYaw(), next.aimPitch());
+        }
+    }
+
+    private void fire(Pending c, LocalPlayer player) {
+        BlockState now = this.mc.level.getBlockState(c.targetPos());
+        if (!(now.isAir() || now.canBeReplaced() || StateRules.slabHalf(now, c.expected()))) {
+            return;
+        }
+
+        if (!FreezeTick.isStill(player)) {
+            return;
+        }
+
+        if (c.override() ? !RotationGate.sentExactly(c.yaw(), c.pitch()) : !RotationGate.sentMatches(c.aimYaw(), c.aimPitch())) {
+            return;
+        }
+
+        // Người chơi đã di chuyển từ lúc ngắm: bắn lại tia từ mắt hiện tại theo đúng góc server đang giữ, và lấy điểm
+        // click từ tia đó (Grim kiểm tra tia nhìn có trúng mặt block được click không).
+        double reach = Math.min(player.blockInteractionRange(), this.maxReach);
+        BlockHitResult fresh = PlacementUtil.rayTraceFrom(player, PlacementUtil.getEyePos(player), c.heldYaw(), c.heldPitch(), reach);
+        if (!this.hitsTarget(fresh, c.found())) {
+            return;
+        }
+
+        float useYaw = c.override() ? c.yaw() : c.heldYaw();
+        float usePitch = c.override() ? c.pitch() : c.heldPitch();
+        // Đối chiếu lần cuối bằng đúng góc sẽ dùng: sai hướng thì không đặt (tốt hơn đặt sai rồi phải phá).
+        if (!this.dependencyManager.verify(
+                c.expected(), c.targetPos(), fresh, useYaw, usePitch,
+                c.found().hotbarSlot(), c.tempSneak() || player.isShiftKeyDown())) {
+            this.block(c.targetPos(), 3L);
+            return;
+        }
+
+        int ownSlot = player.getInventory().getSelectedSlot();
+        if (ownSlot != c.found().hotbarSlot()) {
+            player.getInventory().setSelectedSlot(c.found().hotbarSlot());
+        }
+
+        Step step = this.execute(player, c.found(), c.targetPos(), c.expected(), fresh, useYaw, usePitch, c.tempSneak());
+        if (this.current != null && this.current.found().hotbarSlot() != player.getInventory().getSelectedSlot()) {
+            // Khối kế tiếp (đã chọn trước trong cùng tick) cần ô khác: trả lại.
+            player.getInventory().setSelectedSlot(this.current.found().hotbarSlot());
+        }
+
         if (step == Step.PLACED) {
             this.lastPlacementTick = this.tick;
         }
+
+        // Khối xoay giả: đặt xong quay về góc đang giữ ngay trong tick, góc facing chỉ tồn tại giữa 2 gói.
+        if (c.override()) {
+            RotationGate.sendNow(player, c.heldYaw(), c.heldPitch());
+        }
+
+        // Giữ đầu ở chỗ vừa đặt; tick sau nếu còn chỗ khác thì chuyển thẳng sang đó, hết việc mới trả về camera.
+        this.holdYaw = c.heldYaw();
+        this.holdPitch = c.heldPitch();
+        this.holdUntil = this.tick + HOLD_TICKS;
     }
 
     private Step execute(
@@ -309,8 +546,6 @@ public final class PlacementManager {
 
             player.setYRot(yaw);
             player.setXRot(pitch);
-            RotationGate.sendManual(player, yaw, pitch);
-            this.spoofSent = true;
             result = this.mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         } finally {
             player.setYRot(ownYaw);
@@ -326,7 +561,7 @@ public final class PlacementManager {
             player.swing(InteractionHand.MAIN_HAND);
             this.placedCount++;
             this.markPlaced(targetPos);
-            this.audit.record(expected, found, tempSneak, this.tick);
+            this.audit.record(expected, found, tempSneak, this.tick, hit);
             this.schematicManager.invalidate();
             this.inventoryManager.reset();
         } else {
@@ -334,6 +569,30 @@ public final class PlacementManager {
         }
 
         return Step.PLACED;
+    }
+
+    /** 5 điểm click trên mặt được click: điểm gốc rồi 4 điểm lệch theo 2 trục nằm trong mặt (khối góc khuất vẫn có điểm trúng). */
+    private java.util.List<Vec3> probes(PlacementTarget found, Vec3 base) {
+        Direction face = found.clickedFace();
+        java.util.List<Vec3> list = new java.util.ArrayList<>(5);
+        list.add(base);
+        double o = 0.3;
+        if (face.getAxis() != Direction.Axis.X) {
+            list.add(base.add(o, 0.0, 0.0));
+            list.add(base.add(-o, 0.0, 0.0));
+        }
+
+        if (face.getAxis() != Direction.Axis.Y) {
+            list.add(base.add(0.0, o, 0.0));
+            list.add(base.add(0.0, -o, 0.0));
+        }
+
+        if (face.getAxis() != Direction.Axis.Z) {
+            list.add(base.add(0.0, 0.0, o));
+            list.add(base.add(0.0, 0.0, -o));
+        }
+
+        return list;
     }
 
     private boolean hitsTarget(BlockHitResult hit, PlacementTarget found) {
@@ -358,14 +617,5 @@ public final class PlacementManager {
 
     private void block(BlockPos pos, long ticks) {
         this.blockedUntil.put(pos.asLong(), this.tick + ticks);
-    }
-
-    private void sendRotation(LocalPlayer player, float yaw, float pitch) {
-        player.connection
-            .send(
-                new ServerboundMovePlayerPacket.PosRot(
-                    player.getX(), player.getY(), player.getZ(), yaw, pitch, player.onGround(), player.horizontalCollision
-                )
-            );
     }
 }

@@ -12,7 +12,8 @@
     "easyplace.MixinKeyboardInputRotation",
     "easyplace.MixinClientPacketListenerAudit",
     "trident.MixinTridentItem",
-    "speedmine.AccessorMultiPlayerGameMode"
+    "speedmine.AccessorMultiPlayerGameMode",
+    "crystal.MixinCrystalSpawn"
   ],
   "injectors": {
     "defaultRequire": 1

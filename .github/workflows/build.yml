@@ -3,12 +3,23 @@ name: Build mod
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
+# Huỷ lần chạy cũ khi đẩy commit mới lên cùng nhánh
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   build:
+    name: Build jar
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -19,14 +30,19 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      # Dùng Gradle cài sẵn thay cho gradlew, nên không cần file gradle-wrapper.jar
+      # Project không có gradlew nên dùng Gradle cài sẵn. Action này tự cache ~/.gradle
+      # (gồm cả cache của Loom: Minecraft, mappings), build sau sẽ nhanh hơn.
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: 9.4.1
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
       - name: Build
-        run: gradle build --no-daemon
+        run: gradle build --no-daemon --stacktrace
+
+      - name: List jars
+        run: ls -l build/libs
 
       - name: Upload mod jar
         uses: actions/upload-artifact@v5
@@ -35,4 +51,37 @@ jobs:
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
+            !build/libs/*-dev.jar
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build reports (khi lỗi)
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: build-reports
+          path: |
+            build/reports/**
+            build/test-results/**
+          if-no-files-found: ignore
+
+  # Chỉ chạy khi đẩy tag dạng v1.0.0: tự tạo Release và đính kèm file jar
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download jar
+        uses: actions/download-artifact@v5
+        with:
+          name: potassium-client
+          path: dist
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.jar
+          generate_release_notes: true

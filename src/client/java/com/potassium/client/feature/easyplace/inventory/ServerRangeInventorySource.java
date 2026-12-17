@@ -3,6 +3,7 @@ package com.potassium.client.feature.easyplace.inventory;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.world.InteractionHand;
@@ -13,6 +14,7 @@ import net.minecraft.world.item.Item;
 @Environment(EnvType.CLIENT)
 public final class ServerRangeInventorySource implements InventoryPickSource {
     private static final int SYNC_TIMEOUT_TICKS = 12;
+    private static final long MAX_ACK_WAIT_TICKS = 5L;
     private static final int HOTBAR_SIZE = 9;
     private static final int MAIN_END = 35;
     private static final int OFFHAND_SLOT = 40;
@@ -32,8 +34,8 @@ public final class ServerRangeInventorySource implements InventoryPickSource {
         LocalPlayer player = this.mc.player;
         if (player != null && this.mc.gameMode != null) {
             if (this.pending != null) {
-                if (this.pending.item == item && tick - this.pending.startedTick <= 12L) {
-                    return this.pollPending();
+                if (this.pending.item == item && tick - this.pending.startedTick <= SYNC_TIMEOUT_TICKS + ackTicks(player)) {
+                    return this.pollPending(player, tick);
                 }
 
                 this.pending = null;
@@ -78,14 +80,24 @@ public final class ServerRangeInventorySource implements InventoryPickSource {
         }
     }
 
-    private InventoryPickResult pollPending() {
-        if (!this.mc.player.getInventory().getItem(this.pending.hotbarSlot).is(this.pending.item)) {
+    /**
+     * Pick sync (chạy ngầm): sau khi đổi ô, chờ server kịp xử lý lệnh đổi (theo ping) rồi mới dùng item.
+     * Nếu server từ chối và trả lại ô cũ thì ô không còn item, tiếp tục chờ rồi hết hạn để chọn lại.
+     */
+    private InventoryPickResult pollPending(LocalPlayer player, long tick) {
+        if (!player.getInventory().getItem(this.pending.hotbarSlot).is(this.pending.item)
+            || tick - this.pending.startedTick < ackTicks(player)) {
             return InventoryPickResult.waiting(this.pending.item, this.pending.hotbarSlot);
         }
 
         InventoryPickResult result = InventoryPickResult.ready(this.pending.item, InteractionHand.MAIN_HAND, this.pending.hotbarSlot);
         this.pending = null;
         return result;
+    }
+
+    private static long ackTicks(LocalPlayer player) {
+        PlayerInfo info = player.connection.getPlayerInfo(player.getUUID());
+        return 1L + (info == null ? 0L : Math.min(MAX_ACK_WAIT_TICKS, info.getLatency() / 50L));
     }
 
     private static int find(Inventory inventory, Item item) {

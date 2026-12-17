@@ -20,8 +20,8 @@ import net.minecraft.network.chat.Component;
  * Thông báo duy nhất: dòng trên màn hình khi bật/tắt.
  */
 public class EasyPlaceModule extends Module {
-    public final NumberSetting blocksPerSecond = add(new NumberSetting(
-            "Blocks/second", "Số block đặt mỗi giây (20 = không nghỉ, tối đa 1 block mỗi tick ở Sync; khối cần đảo facing vẫn mất 2 tick)", 20, 2, 20, 1));
+    public final NumberSetting delay = add(new NumberSetting(
+            "Delay", "Số tick nghỉ giữa hai lần đặt (0 = không nghỉ, tối đa 1 block mỗi tick ở Sync; khối cần đảo facing vẫn mất 2 tick)", 0, 0, 20, 1));
     public final EnumSetting<InventoryPickSourceMode> source = add(new EnumSetting<>(
             "Source", "Lấy block từ đâu (click trái = tiếp, click phải = lùi)", InventoryPickSourceMode.HOTBAR_ONLY));
     public final BoolSetting hopperFacing = add(new BoolSetting(
@@ -41,14 +41,14 @@ public class EasyPlaceModule extends Module {
             "Debug placement", "Ghi vào log/chat kết quả mỗi lần đặt (đúng, sai hướng, ghost) để tìm lỗi", false));
     public final EnumSetting<RotationMode> rotationMode = add(new EnumSetting<>(
             "Rotation mode", "Sync = camera đứng yên, tick 1 ngắm đúng điểm click, tick 2 đặt (khối xoay hướng thì đảo góc facing đúng lúc đặt rồi quay về ngắm); Silent = như Sync nhưng đặt ở tick sau", RotationMode.SYNC));
-    public final NumberSetting maxInFlight = add(new NumberSetting(
-            "Max in flight", "Số lệnh đặt được chờ server xác nhận cùng lúc (1 = lần lượt như Anubis gốc, ít bị từ chối nhất)", 1, 1, 8, 1));
     public final NumberSetting reach = add(new NumberSetting(
             "Reach", "Tầm với tối đa khi đặt (block). Thấp hơn mức vanilla 4.5 một chút để server ít từ chối ca sát tầm", 4.0, 3.0, 4.5, 0.1));
     public final BoolSetting placeWater = add(new BoolSetting(
             "Place water", "Đặt nước nguồn theo schematic bằng xô nước (cần xô nước trong hotbar)", true));
     public final BoolSetting placeLava = add(new BoolSetting(
             "Place lava", "Đặt dung nham nguồn theo schematic bằng xô dung nham (cần xô dung nham trong hotbar)", true));
+    public final BoolSetting edgeCreep = add(new BoolSetting(
+            "Edge creep", "Hết block đặt được ở chỗ đứng thì tự ngồi (sneak) và nhích tới mép block cần đặt (mái, ban công...). Chỉ dùng phím vanilla, sneak nên không rơi; bạn tự bấm phím di chuyển thì tạm dừng", false));
     public final BoolSetting waterlogBlocks = add(new BoolSetting(
             "Waterlog blocks", "Làm ngập nước lá, rễ cây... theo schematic (cần xô nước trong hotbar)", true));
 
@@ -93,8 +93,7 @@ public class EasyPlaceModule extends Module {
                 fovFilter.get(),
                 fovDegrees.get(),
                 source.get(),
-                Math.max(1, Math.round(20.0F / blocksPerSecond.getInt())) - 1,
-                1,
+                delay.getInt(),
                 placeWater.get(),
                 placeLava.get(),
                 waterlogBlocks.get(),
@@ -103,8 +102,8 @@ public class EasyPlaceModule extends Module {
                 tuneComparators.get(),
                 debugPlacement.get(),
                 rotationMode.get(),
-                maxInFlight.getInt(),
-                reach.get()));
+                reach.get(),
+                edgeCreep.get()));
     }
 
     private static void notify(String text) {

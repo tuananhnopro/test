@@ -11,7 +11,6 @@ public record PlacementConfig(
     double fovDegrees,
     InventoryPickSourceMode inventoryPickSource,
     int tickDelay,
-    int placesPerTick,
     boolean placeWater,
     boolean placeLava,
     boolean waterlogBlocks,
@@ -20,7 +19,7 @@ public record PlacementConfig(
     boolean tuneComparators,
     boolean debugPlacement,
     RotationMode rotationMode,
-    int maxInFlight,
-    double maxReach
+    double maxReach,
+    boolean edgeCreep
 ) {
 }

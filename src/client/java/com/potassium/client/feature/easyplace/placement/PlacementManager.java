@@ -8,6 +8,8 @@ import com.potassium.client.feature.combat.ServerRotation;
 import com.potassium.client.feature.easyplace.inventory.InventoryManager;
 import com.potassium.client.feature.easyplace.inventory.InventoryPickResult;
 import com.potassium.client.feature.easyplace.schematic.SchematicManager;
+import com.potassium.client.feature.easyplace.schematic.SchematicTarget;
+import com.potassium.client.feature.easyplace.schematic.TargetStatus;
 import com.potassium.client.feature.easyplace.util.BlockStateUtil;
 import com.potassium.client.feature.easyplace.util.PlacementUtil;
 import com.potassium.client.feature.easyplace.util.StateRules;
@@ -61,6 +63,11 @@ public final class PlacementManager {
     private long holdUntil = -1L;
     private static final long AIM_TIMEOUT_TICKS = 16L;
     private static final long HOLD_TICKS = 20L;
+    private static final int SYNC_IN_FLIGHT = 24;
+    private static final int SILENT_IN_FLIGHT = 1;
+    private static final int CREEP_MAX_TICKS = 60;
+    private static final long CREEP_COOLDOWN_TICKS = 60L;
+    private static final double CREEP_EXTRA_RANGE = 3.0;
 
     private record Pending(
         PlacementTarget found, BlockPos targetPos, BlockState expected, BlockHitResult hit, float yaw, float pitch,
@@ -82,6 +89,10 @@ public final class PlacementManager {
     private long tick;
     private long lastPlacementTick = -1000L;
     private long placedCount;
+    /** planStep đã chạy ở tick này mà không còn khối nào đặt được từ chỗ đang đứng (điều kiện để Edge creep nhích tới). */
+    private boolean noTarget;
+    private int creepTicks;
+    private long creepCooldownUntil = -1000L;
 
     public PlacementManager(Minecraft mc) {
         this.mc = mc;
@@ -111,12 +122,18 @@ public final class PlacementManager {
         RotationGate.clearSnap();
         this.schematicManager.clear();
         this.lastPlacementTick = -1000L;
+        this.noTarget = false;
+        this.creepTicks = 0;
+        this.creepCooldownUntil = -1000L;
+        EdgeCreep.clear();
     }
 
     /** Gọi 1 lần mỗi client tick (đầu tick). */
     public void tick(PlacementConfig config) {
         this.tick++;
         RotationGate.clearSnap();
+        EdgeCreep.clear();
+        this.noTarget = false;
         this.maxReach = config.maxReach();
         this.firing = null;
         FreezeTick.set(false);
@@ -169,6 +186,7 @@ public final class PlacementManager {
         }
 
         this.planStep(config, player);
+        this.updateEdgeCreep(config, player);
         FreezeTick.set(sync && (this.firing != null || this.current != null && this.current.exec()));
         // Không có chỗ nào cần đặt ngay: vẫn giữ đầu ở điểm vừa đặt một lúc; hết hạn thì không yêu cầu nữa
         // và ServerRotation tự trả đầu về camera thật.
@@ -206,10 +224,10 @@ public final class PlacementManager {
             return;
         }
 
-        // Chỉ đặt tiếp khi các lệnh trước đã được server trả lời (mặc định lần lượt từng lệnh, như Anubis gốc).
-        // Pipeline: không chờ server ack từng lệnh (ping 350ms = ~7 tick chờ mỗi block); chỉ chặn khi quá nhiều lệnh treo.
-        int inFlightCap = RotationGate.isSync(player) ? Math.max(config.maxInFlight(), 24) : config.maxInFlight();
-        int budget = Math.min(Math.max(1, config.placesPerTick()), Math.max(0, inFlightCap - this.audit.inFlight()));
+        // Sync (pipeline): không chờ server ack từng lệnh, chỉ chặn khi quá nhiều lệnh treo.
+        // Silent: lần lượt từng lệnh, chờ server trả lời mới đặt tiếp.
+        int inFlightCap = RotationGate.isSync(player) ? SYNC_IN_FLIGHT : SILENT_IN_FLIGHT;
+        int budget = Math.max(0, Math.min(1, inFlightCap - this.audit.inFlight()));
         for (int i = 0; i < budget; i++) {
             Step step = this.placeOne(config, world, player);
             if (step == Step.NONE) {
@@ -240,6 +258,79 @@ public final class PlacementManager {
         }
     }
 
+    /**
+     * Edge creep: hết khối đặt được từ chỗ đứng mà vẫn còn khối thiếu (có item) ngay ngoài tầm với thì ngồi và nhích tới.
+     * Quá {@link #CREEP_MAX_TICKS} tick mà không đặt thêm được khối nào thì nghỉ một lúc (khối đó có thể không với tới được).
+     */
+    private void updateEdgeCreep(PlacementConfig config, LocalPlayer player) {
+        if (!config.edgeCreep() || this.tick < this.creepCooldownUntil || !this.noTarget
+            || this.current != null || this.firing != null || !player.onGround()) {
+            this.creepTicks = 0;
+            return;
+        }
+
+        if (this.lastPlacementTick == this.tick) {
+            this.creepTicks = 0;
+            return;
+        }
+
+        WorldSchematic world = this.schematicManager.getSchematicWorld();
+        if (world == null) {
+            return;
+        }
+
+        Vec3 eye = PlacementUtil.getEyePos(player);
+        Vec3 best = null;
+        double bestDist = Double.MAX_VALUE;
+        for (SchematicTarget target : this.schematicManager.getTargets(
+                this.tick, config.maxReach() + CREEP_EXTRA_RANGE, true, true)) {
+            if (target.status() != TargetStatus.MISSING || this.blockedUntil.containsKey(target.pos().asLong())) {
+                continue;
+            }
+
+            Vec3 center = target.pos().getCenter();
+            double dist = center.distanceToSqr(eye);
+            if (dist >= bestDist || Math.abs(center.y - eye.y) > config.maxReach() + 1.0 || !this.hasItem(player, world.getBlockState(target.pos()))) {
+                continue;
+            }
+
+            bestDist = dist;
+            best = center;
+        }
+
+        if (best == null) {
+            this.creepTicks = 0;
+            return;
+        }
+
+        if (++this.creepTicks > CREEP_MAX_TICKS) {
+            this.creepTicks = 0;
+            this.creepCooldownUntil = this.tick + CREEP_COOLDOWN_TICKS;
+            return;
+        }
+
+        EdgeCreep.set(best);
+    }
+
+    private boolean hasItem(LocalPlayer player, BlockState expected) {
+        Item item = BlockStateUtil.requiredItem(expected);
+        if (item == null) {
+            return false;
+        }
+
+        if (player.getOffhandItem().is(item)) {
+            return true;
+        }
+
+        for (int slot = 0; slot <= 35; slot++) {
+            if (player.getInventory().getItem(slot).is(item)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private Step placeOne(PlacementConfig config, WorldSchematic world, LocalPlayer player) {
         this.dependencyManager.setSmartFacing(config.smartFacing());
         this.dependencyManager.setMaxReach(config.maxReach());
@@ -255,6 +346,7 @@ public final class PlacementManager {
                 this.blockedUntil::containsKey
             );
         if (found == null) {
+            this.noTarget = true;
             return Step.NONE;
         }
 

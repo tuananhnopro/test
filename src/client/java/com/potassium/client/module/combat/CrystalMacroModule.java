@@ -9,7 +9,6 @@ import com.potassium.client.feature.combat.RotationUtils;
 import com.potassium.client.feature.combat.ServerRotation;
 import com.potassium.client.gui.ModuleCategory;
 import com.potassium.client.module.Module;
-import com.potassium.client.module.ModuleManager;
 import com.potassium.client.setting.BoolSetting;
 import com.potassium.client.setting.NumberSetting;
 
@@ -20,7 +19,6 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.ClickType;
@@ -194,45 +192,6 @@ public class CrystalMacroModule extends Module {
 
         AnchorGuard.click(mc, player, hit);
         lastPlace = tick;
-    }
-
-    /** MixinCrystalSpawn gọi ngay khi client nhận thực thể mới: nếu là crystal trên block mục tiêu thì đập luôn, không đợi tick sau. */
-    public static void onEntityAdded(Entity entity) {
-        if (!(entity instanceof EndCrystal crystal)) return;
-        for (Module module : ModuleManager.getModules()) {
-            if (module instanceof CrystalMacroModule macro && macro.isEnabled()) {
-                try {
-                    macro.breakSpawned(crystal);
-                } catch (Throwable ignored) {
-                    // không để lỗi ở đây làm hỏng việc xử lý gói tin của game
-                }
-                return;
-            }
-        }
-    }
-
-    private void breakSpawned(EndCrystal crystal) {
-        Minecraft mc = Minecraft.getInstance();
-        LocalPlayer player = mc.player;
-        if (!engaged || base == null || player == null || mc.level == null || mc.gameMode == null) return;
-        if (!crystal.blockPosition().equals(base.above()) || ghosts.containsKey(crystal.getId())) return;
-        if (player.isUsingItem() || player.getOffhandItem().is(Items.GLOWSTONE)) return;
-        if (tick - lastBreak <= breakDelay.getInt()) return;
-
-        Vec3 eye = player.getEyePosition();
-        Vec3 direction = null;
-        if (silentRotation.get()) {
-            Rotation sent = ServerRotation.sent();
-            if (sent == null) return;
-            direction = Vec3.directionFromRotation(sent.pitch(), sent.yaw());
-        }
-        if (!canBreak(player, crystal, eye, direction)) return;
-
-        mc.gameMode.attack(player, crystal);
-        player.swing(InteractionHand.MAIN_HAND);
-        CombatInput.noteAction(player);
-        lastBreak = tick;
-        ghosts.put(crystal.getId(), tick + Math.max(3, rttTicks(mc, player) + 2));
     }
 
     /** Có thể đập crystal này không: trong tầm, trúng hướng nhìn (nếu xoay ngầm) và tầm nhìn (nếu không cho xuyên block). */

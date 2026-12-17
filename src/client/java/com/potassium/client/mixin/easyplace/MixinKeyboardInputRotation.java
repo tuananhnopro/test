@@ -1,6 +1,7 @@
 package com.potassium.client.mixin.easyplace;
 
 import com.potassium.client.feature.combat.ServerRotation;
+import com.potassium.client.feature.easyplace.placement.EdgeCreep;
 import com.potassium.client.feature.easyplace.placement.FreezeTick;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
@@ -30,6 +31,16 @@ public abstract class MixinKeyboardInputRotation {
                 input.keyPresses = new Input(false, false, false, false, false, keys.shift(), false);
                 ((AccessorClientInput) input).potassium$setMoveVector(Vec2.ZERO);
                 return;
+            }
+
+            // Edge creep: tự ngồi và nhích tới mép (chỉ khi người chơi không tự bấm di chuyển).
+            Input creep = EdgeCreep.apply(player, keys);
+            if (creep != keys) {
+                keys = creep;
+                input.keyPresses = keys;
+                ((AccessorClientInput) input).potassium$setMoveVector(new Vec2(
+                        potassium$impulse(keys.left(), keys.right()),
+                        potassium$impulse(keys.forward(), keys.backward())).normalized());
             }
 
             Input corrected = ServerRotation.correctInput(keys);
